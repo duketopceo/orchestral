@@ -1133,30 +1133,32 @@ def cmd_experiment(args: argparse.Namespace) -> None:
         return
 
     store, known, judge, extra_judges = _run_preamble(args)
-    models: dict[str, ModelConfig] = {}
-    slugs = list(dict.fromkeys(matrix.orchestrators + matrix.workers))
+    # keyed by (role, slug): one slug can be an orchestrator (pinned) and a
+    # media worker (no pin path) in the same matrix
+    keys = list(dict.fromkeys(
+        [("orchestrator", s) for s in matrix.orchestrators]
+        + [("worker", s) for s in matrix.workers]))
     media = _media_worker_blocker(tasks.values())
     exp_blocked = (
-        {i: media for i, s in enumerate(slugs) if s in matrix.workers} if media else None)
-    for slug, model in zip(
-            slugs,
-            _pin_models(
-                args, *[resolve_model(s, args.models_dir, known) for s in slugs],
-                blocked=exp_blocked),
-            strict=True):
-        models[slug] = model
+        {i: media for i, (role, _) in enumerate(keys) if role == "worker"} if media else None)
+    models: dict[tuple[str, str], ModelConfig] = dict(zip(
+        keys,
+        _pin_models(
+            args, *[resolve_model(s, args.models_dir, known) for _, s in keys],
+            blocked=exp_blocked),
+        strict=True))
     _check_egress_gate(args, *tasks.values())
     _check_provider_envs(
         args,
-        *[replace(models[s], role="orchestrator") for s in matrix.orchestrators],
-        *[replace(models[s], role="worker") for s in matrix.workers],
+        *[replace(models[("orchestrator", s)], role="orchestrator") for s in matrix.orchestrators],
+        *[replace(models[("worker", s)], role="worker") for s in matrix.workers],
         judge,
         *extra_judges,
     )
 
     def _launch(cell: Cell, arm: str, rep: int, group: str, seed: int | None) -> RunMeta:
-        orchestrator = replace(models[cell.orchestrator], role="orchestrator")
-        worker = _apply_retry_limit(replace(models[cell.worker], role="worker"), args)
+        orchestrator = replace(models[("orchestrator", cell.orchestrator)], role="orchestrator")
+        worker = _apply_retry_limit(replace(models[("worker", cell.worker)], role="worker"), args)
         kwargs = _runner_kwargs(
             args, store, run_group=group, replicate=rep, seed=seed,
             jev_assist=(arm == "jev"),

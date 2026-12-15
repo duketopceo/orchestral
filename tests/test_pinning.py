@@ -451,3 +451,49 @@ class TestRunnerDeliversPins(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestExperimentPinsByRole(unittest.TestCase):
+    """A slug listed as both orchestrator and media worker keeps its
+    orchestrator pin; only the worker instance goes unpinned."""
+
+    def test_overlapping_slug_keeps_orchestrator_pin(self):
+        from unittest.mock import patch
+        img = "google/gemini-2.5-flash-image"
+        seen: dict[str, ModelConfig] = {}
+
+        class _FakeRunner:
+            def __init__(self, **_kw):
+                pass
+
+            def run(self, task, orchestrator, worker, judge, extra_judges=None):
+                seen["orchestrator"], seen["worker"] = orchestrator, worker
+                return MagicMock()
+
+        def _fake_experiment(store, matrix, *, launch, tasks, **_kw):
+            cell = matrix.cells[0]
+            launch(cell, "baseline", 1, "g", None)
+            return {"matrix": matrix.name, "spend": 0.0, "stopped": None, "cells": {}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mpath = Path(tmp) / "m.yaml"
+            mpath.write_text(
+                f"name: m\norchestrators: [{img}]\nworkers: [{img}]\n"
+                "tasks: [image-hero-coffee]\n", encoding="utf-8")
+            args = argparse.Namespace(
+                matrix=str(mpath), tasks_dir="tasks", models_dir="models",
+                runs_dir=tmp, budget=1.0, daily_cap=None, batch_size=1,
+                diff_eps=0.15, seed=None, jobs=1, dry_run=False, json=False,
+                retry_limit=None, pin_from="roster.csv",
+                pin_map={img: "hostO/fp8"}, pin=[])
+            with patch.object(harness, "_run_preamble",
+                              return_value=(RunStore(tmp), {}, None, [])), \
+                    patch.object(harness, "_check_provider_envs"), \
+                    patch.object(harness, "_check_egress_gate"), \
+                    patch.object(harness, "_runner_kwargs", return_value={}), \
+                    patch.object(harness, "Runner", _FakeRunner), \
+                    patch.object(harness, "run_experiment", _fake_experiment), \
+                    redirect_stdout(io.StringIO()):
+                harness.cmd_experiment(args)
+        self.assertEqual(seen["orchestrator"].metadata.get("provider_pin"), ["hostO/fp8"])
+        self.assertNotIn("provider_pin", seen["worker"].metadata or {})

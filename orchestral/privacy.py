@@ -161,11 +161,20 @@ GRADED_KEYS = frozenset({
     # solution and the hidden test sources. No run file uses these names for
     # anything else.
     "fail_to_pass",
+    # `member_results` is keyed by the oracle member names and `verify_command`
+    # names the hidden test files; the aggregate counts (`members_total`,
+    # `members_passed`, the miss counts) are kept.
+    "member_results",
+    "verify_command",
     "test_files",
     "reference",
     "reference_text",
     "reference_files",
 })
+
+# A dict holding any of these is a repo-suite (v4-wide) execution report, whose
+# `output_tail` is the hidden suite's own output.
+_REPO_SUITE_MARKERS = frozenset({"fail_to_pass", "member_results", "verify_command"})
 
 # Answer-key names that are NOT unique, so they are only stripped inside a task
 # `metadata` object, where the name can only be a task-spec key.
@@ -379,7 +388,15 @@ def withhold_graded_keys(
     """
     if isinstance(obj, dict):
         out: dict[str, Any] = {}
+        # A repo-suite execution report carries the hidden pytest tail (test
+        # names, assertion text) in `output_tail`; it is replaced by its length.
+        repo_suite = bool(_REPO_SUITE_MARKERS & obj.keys())
         for key, value in obj.items():
+            if repo_suite and key == "output_tail" and isinstance(value, str):
+                if found is not None:
+                    found.add(key)
+                out["output_tail_withheld"] = {"chars": len(value)}
+                continue
             nested = in_metadata or key == "metadata"
             if key in GRADED_KEYS or (nested and key in GRADED_METADATA_KEYS):
                 if found is not None:

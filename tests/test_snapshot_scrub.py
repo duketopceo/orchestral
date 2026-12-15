@@ -14,6 +14,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from orchestral.privacy import scrub_all, withhold_graded_keys
 from orchestral.storage import RunStore
 from orchestral.web import snapshot
 
@@ -85,6 +86,98 @@ class TestSnapshotRunKeysAreScrubbed(unittest.TestCase):
         for needle in (COMPLETION, PROMPT, HOME_PATH, "/home/someone"):
             self.assertNotIn(needle, text)
         self.assertNotIn('"content"', text)
+
+
+HIDDEN_STEM = "member_parser_9042"
+HIDDEN_PATH = f"tests/test_member_{HIDDEN_STEM}.py"
+ASSERT_TEXT = "assert 3 == 5 SECRET_ASSERT_7781"
+
+
+class TestRepoSuiteReportIsScrubbed(unittest.TestCase):
+    """A v4-wide repo-suite report echoes hidden test names and assertion text
+    through `output_tail`, `member_results` keys and `verify_command`."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        runs = cls.tmp / "runs"
+        corpus.build_corpus(runs, "single")
+        store = RunStore(runs)
+        run_id = store.list_runs(limit=None)[0].run_id
+        run_dir = Path(store.get_run(run_id).run_dir)
+        cls.tail = (
+            f"FAILED {HIDDEN_PATH}::test_y - {ASSERT_TEXT}\n"
+            f"E   {ASSERT_TEXT}\n1 failed, 4 passed in 0.3s")
+        execution = {
+            "ok": False,
+            "granularity": "command",
+            "fixture_id": "fx1",
+            "verify_command": ["python", "-m", "pytest", HIDDEN_PATH],
+            "fail_to_pass": [f"test_member_{HIDDEN_STEM}"],
+            "output_tail": cls.tail,
+            "member_results": {HIDDEN_STEM: {"passed": False, "targeted": True, "tests": 2,
+                                             "failures": 1, "errors": 0, "skipped": 0}},
+            "members_total": 1,
+            "members_passed": 0,
+            "members_orchestrator_miss": 0,
+            "members_worker_miss": 1,
+            "tests_run": 2,
+        }
+        (run_dir / "report.json").write_text(json.dumps({"passes": False, "execution": execution}))
+        with (run_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "execution", "report": execution}) + "\n")
+        cls.pub = cls.tmp / "pub"
+        scrub_all(runs, cls.pub)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_no_hidden_name_path_or_assertion_text_published(self):
+        files = [p for p in self.pub.rglob("*") if p.is_file()]
+        self.assertTrue(files)
+        text = "\n".join(p.read_text(encoding="utf-8") for p in files
+                         if p.name != "manifest.json")
+        for needle in (HIDDEN_STEM, HIDDEN_PATH, ASSERT_TEXT, "SECRET_ASSERT_7781",
+                       "test_member_"):
+            self.assertNotIn(needle, text)
+
+    def test_aggregate_counts_survive_and_tail_length_is_recorded(self):
+        report = next(self.pub.rglob("report.json"))
+        execution = json.loads(report.read_text())["execution"]
+        self.assertEqual(execution["members_total"], 1)
+        self.assertEqual(execution["members_passed"], 0)
+        self.assertEqual(execution["members_worker_miss"], 1)
+        self.assertNotIn("output_tail", execution)
+        self.assertEqual(execution["output_tail_withheld"], {"chars": len(self.tail)})
+
+    def test_each_withheld_field_is_named_in_manifest(self):
+        manifest = json.loads((self.pub / "manifest.json").read_text())
+        names = {k for item in manifest[0]["scrub_withheld"] if item["file"] == "report.json"
+                 for k in item.get("graded_keys", [])}
+        self.assertTrue({"member_results", "verify_command", "output_tail",
+                         "fail_to_pass"} <= names, names)
+
+    def test_non_repo_suite_output_tail_is_untouched(self):
+        plain = {"ok": True, "output_tail": "Ran 3 tests\nOK", "tests_run": 3}
+        self.assertEqual(withhold_graded_keys(plain), plain)
+
+
+class TestScrubbedArtifactReachesMirror(unittest.TestCase):
+    def test_artifact_dir_members_map_to_worker_member_keys(self):
+        from orchestral import cf
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            run = tmp / "run"
+            (run / "artifact" / "repo").mkdir(parents=True)
+            (run / "artifact" / "repo" / "app.py").write_text("x = 1\n")
+            (run / "report.json").write_text("{}")
+            files = cf._collect_files(run)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertIn("artifact.members/repo/app.py", files)
+        self.assertIn("report.json", files)
+        self.assertFalse([k for k in files if k.startswith("artifact/")])
 
 
 if __name__ == "__main__":

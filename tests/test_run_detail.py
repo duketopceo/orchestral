@@ -204,6 +204,17 @@ class TestHosted(_Base):
         self.assertEqual(d["sections"]["artifact"]["state"], "ok")
         self.assertTrue(d["holdout"])
 
+    def test_scrubbed_artifact_dir_is_listed_and_not_missing_on_hosted(self):
+        d = self.make("v4", events=[])
+        (d / "artifact" / "repo").mkdir(parents=True)
+        (d / "artifact" / "repo" / "app.py").write_text("print('changed')\n")
+        out = self.detail("v4", hosted=True)
+        self.assertEqual(out["sections"]["artifact"]["state"], "ok")
+        self.assertEqual([m["name"] for m in out["artifact"]["members"]], ["repo/app.py"])
+        ref = state._artifact_reference(d, "v4")
+        self.assertIsNotNone(ref)
+        self.assertTrue(ref["url"].endswith("/artifact/repo%2Fapp.py"))
+
     def test_hosted_plan_md_and_zip_are_withheld(self):
         d = self.make("z", events=[], files={"plan.md": "# plan"})
         with zipfile.ZipFile(d / "artifact.zip", "w") as zf:

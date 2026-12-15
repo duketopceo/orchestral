@@ -138,7 +138,7 @@ export async function viewLeaderboard(params) {
       <th>#</th><th>Pairing</th><th class="t-num" title="Verdicted evidence runs / total real runs">Evidence</th>
       <th class="t-num">Pass</th><th class="t-num" data-pri="2" title="Macro-averaged pass rate: mean of per-task rates, every task equal weight">Macro</th><th class="t-num">95% CI</th><th class="t-num">Judge</th>
       ${rows.some(r => r.bt) ? '<th class="t-num" data-pri="2" title="Bradley-Terry rating from position-swapped judge battles on the same tasks; 1.0 is average strength">BT</th>' : ""}
-      <th class="t-num">Fail</th><th class="t-num">Cost / pass</th><th class="t-num">Cost</th>
+      <th class="t-num">Fail</th><th class="t-num" title="Billed spend (provider-reported) over full passes">Billed cost / pass</th><th class="t-num" data-pri="2" title="Output tokens over verdicted evidence runs, per full pass">Out tokens / pass</th><th class="t-num" title="Billed spend across all real runs">Billed cost</th>
       <th class="t-num" data-pri="3">p50</th><th class="t-num" data-pri="3">p90</th>
       <th data-pri="3">Rationale</th><th></th>
     </tr></thead><tbody>` +
@@ -157,6 +157,7 @@ export async function viewLeaderboard(params) {
         ${rows.some(r => r.bt) ? `<td class="t-num" title="${r.bt ? `${r.bt.battles} battles, ${r.bt.wins} wins; theta ${r.bt.theta.toFixed(2)} ± ${r.bt.theta_se === Infinity ? "inf" : (1.96 * r.bt.theta_se).toFixed(2)}` : "no battles"}">${r.bt ? r.bt.rating.toFixed(2) : NIL}</td>` : ""}
         <td class="t-num${(r.failure_rate ?? 0) > 0.15 ? ' e' : ''}">${r.failure_rate != null ? fmtPct(r.failure_rate) : NIL}</td>
         <td class="t-num" title="${r.cost_per_pass_ci ? `bootstrap 95% CI ${fmtMoney(r.cost_per_pass_ci[0])} to ${fmtMoney(r.cost_per_pass_ci[1])}` : ""}">${costWord(r)}</td>
+        <td class="t-num" data-col="out-tokens-per-pass">${r.output_tokens_per_pass != null ? F.tokens(r.output_tokens_per_pass) : NIL}</td>
         <td class="t-num">${fmtMoney(r.cost_total)}</td>
         <td class="t-num">${fmtMs(r.duration_median_ms)}</td>
         <td class="t-num">${fmtMs(r.duration_p90_ms)}</td>

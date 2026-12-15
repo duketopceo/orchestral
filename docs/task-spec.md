@@ -155,7 +155,12 @@ adapter's hard resource ceilings. The adapter owns materialization,
 execution, and output truncation; it must not accept a host command,
 environment passthrough, or fallback from a failed isolation check. On
 self-hosted CubeSandbox, egress denial is a deployment-side responsibility —
-the adapter's `allow_internet_access=False` request is ignored there.
+the adapter's `allow_internet_access=False` request is ignored there. The
+harness enforces it: with `ORCHESTRAL_CODE_RUNTIME=isolated`, tasks that carry
+hidden tests (`metadata.tests` or `metadata.test_files`) refuse to start unless
+the last `harness.py doctor` run recorded guest egress as closed for the
+current endpoint and template within the past hour. Open and unknown (sandbox
+create failure, missing `curl`) both refuse.
 - **`constraint`** — workers produce candidate text per subtask; the
   orchestrator picks the best (same selection flow as `image`/`video`); the
   chosen text is stored as `artifact.txt` and checked against hard

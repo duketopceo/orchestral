@@ -8,21 +8,32 @@ suite through ``cubeexec.run_unittest_suite`` itself, so it exercises the
 actual adapter path (file writes, nonce runner, result payload, teardown)
 rather than a look-alike.
 
-Exit code is 0 only when every required check passes. The egress probe is
-informational — CubeSandbox is known to ignore ``allow_internet_access`` —
-and reports rather than fails.
+Exit code is 0 only when every required check passes. The guest-egress probe
+is tri-state (closed, open, unknown) and required when the isolated runtime is
+configured: CubeSandbox ignores ``allow_internet_access``, so only a curl
+refusal from inside a sandbox proves egress is denied. Open and unknown both
+fail. The verdict is cached under the runs dir so ``harness.py`` can refuse
+oracle-bearing runs without booting a sandbox per run.
+
+The OpenRouter key check reads the key from ``OPENROUTER_API_KEY`` and prints
+only the remaining credit and cap, never the key.
 """
 
 from __future__ import annotations
 
 import contextlib
 import importlib.metadata
+import json
 import os
 import socket
 import ssl
 import sys
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+import httpx
 
 from orchestral.codeexec import CODE_RUNTIME_ENV, ISOLATED_CODE_RUNTIME
 from orchestral.cubeexec import (
@@ -31,6 +42,17 @@ from orchestral.cubeexec import (
     _sdk_call,
     run_unittest_suite,
 )
+from orchestral.openrouter import DEFAULT_BASE_URL
+
+OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY"
+EGRESS_CACHE_NAME = "doctor-egress.json"
+EGRESS_CACHE_MAX_AGE_SECONDS = 3600.0
+# curl exits that mean the outbound attempt got no answer: 6 could not
+# resolve, 7 connection refused, 28 timed out. 127 (no curl) and anything else
+# cannot prove the egress is closed.
+_CURL_CLOSED_EXITS = frozenset({6, 7, 28})
+# Test seam: an httpx transport for the key check.
+_KEY_TRANSPORT: httpx.BaseTransport | None = None
 
 _PROBE_TIMEOUT = 90.0
 # Hosted E2B's default domain; any other domain is a self-hosted deployment
@@ -169,11 +191,13 @@ def _probe_check(result: _Result) -> None:
         )
 
 
-def _egress_check(result: _Result, loaded: tuple[Any, Any, Any], template: str) -> None:
-    """Informational: attempt outbound HTTPS from inside a sandbox. CubeAPI
-    ignores allow_internet_access=False — report what the deployment actually
-    does instead of trusting the flag."""
-    sandbox_cls = loaded[0]
+def _probe_egress(loaded: tuple[Any, Any, Any], template: str) -> tuple[str, str]:
+    """Attempt outbound HTTPS from inside a sandbox. Returns (state, detail)
+    with state "closed", "open" or "unknown". CubeAPI ignores
+    allow_internet_access=False, so report what the deployment does. Only a
+    curl refusal counts as closed; a create failure or a missing curl cannot
+    tell, so it is unknown."""
+    sandbox_cls, _timeout_exc, command_exit = loaded
     sb = None
     try:
         entry = getattr(sandbox_cls, "create", None)
@@ -181,41 +205,130 @@ def _egress_check(result: _Result, loaded: tuple[Any, Any, Any], template: str) 
             "template": template,
             "timeout": int(_PROBE_TIMEOUT),
         }
-        sb = entry(**kwargs) if callable(entry) else sandbox_cls(**kwargs)
-        proc = _sdk_call(
-            sb.commands.run,
-            "curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://pypi.org",
-            timeout=15.0,
-        )
-        reachable = getattr(proc, "stdout", "").strip()
-        result.add(
-            "guest egress",
-            True,
-            f"OPEN — pypi.org returned HTTP {reachable} "
+        try:
+            sb = entry(**kwargs) if callable(entry) else sandbox_cls(**kwargs)
+        except Exception as exc:
+            return "unknown", f"unknown, sandbox create failed: {type(exc).__name__}: {str(exc)[:120]}"
+        try:
+            proc = _sdk_call(
+                sb.commands.run,
+                "curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://pypi.org",
+                timeout=15.0,
+            )
+        except command_exit as exc:
+            code = getattr(exc, "exit_code", None)
+            if code in _CURL_CLOSED_EXITS:
+                return "closed", f"closed (curl exit {code}: outbound attempt refused)"
+            return "unknown", f"unknown, curl exited {code} (127 means curl is missing in the template)"
+        except Exception as exc:
+            return "unknown", f"unknown, probe failed: {type(exc).__name__}: {str(exc)[:120]}"
+        reachable = str(getattr(proc, "stdout", "")).strip()
+        return "open", (
+            f"OPEN, pypi.org returned HTTP {reachable} "
             "(allow_internet_access is not enforced by this endpoint; "
-            "deny egress at the deployment level for oracle-bearing tasks)",
-            required=False,
-        )
-    except Exception as exc:
-        # A failing curl surfaces as a non-zero exit — that is a closed egress
-        detail = str(exc)[:120]
-        result.add(
-            "guest egress",
-            True,
-            f"closed (outbound attempt failed: {detail})",
-            required=False,
+            "deny egress at the deployment level for oracle-bearing tasks)"
         )
     finally:
         if sb is not None:
-            # diagnostic only — the sandbox timeout bounds the orphan
+            # diagnostic only, the sandbox timeout bounds the orphan
             with contextlib.suppress(Exception):
                 _sdk_call(sb.kill, timeout=10.0, positional_tail=(10.0,))
 
 
-def run_doctor(*, probe: bool = True, egress: bool = True) -> int:
+def _egress_check(
+    result: _Result,
+    loaded: tuple[Any, Any, Any],
+    template: str,
+    required: bool = True,
+) -> str:
+    """Run the tri-state egress probe, record it, and return the state."""
+    state, detail = _probe_egress(loaded, template)
+    result.add("guest egress", state == "closed", detail, required=required)
+    return state
+
+
+def write_egress_cache(
+    runs_dir: str | Path,
+    state: str,
+    endpoint: str,
+    template: str,
+    now: float | None = None,
+) -> None:
+    """Record the latest egress verdict for the harness preflight."""
+    root = Path(runs_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "state": state,
+        "endpoint": endpoint,
+        "template": template,
+        "checked_at": time.time() if now is None else now,
+    }
+    (root / EGRESS_CACHE_NAME).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def read_egress_state(
+    runs_dir: str | Path,
+    endpoint: str,
+    template: str,
+    now: float | None = None,
+) -> str:
+    """The cached egress state, or "unknown" when the cache is missing,
+    unreadable, older than an hour, or recorded for another endpoint."""
+    try:
+        data = json.loads((Path(runs_dir) / EGRESS_CACHE_NAME).read_text(encoding="utf-8"))
+        state = str(data["state"])
+        checked_at = float(data["checked_at"])
+        same = data["endpoint"] == endpoint and data["template"] == template
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+    age = (time.time() if now is None else now) - checked_at
+    if not same or age > EGRESS_CACHE_MAX_AGE_SECONDS or age < 0:
+        return "unknown"
+    return state if state in ("closed", "open") else "unknown"
+
+
+def _money(value: Any) -> str:
+    return f"${float(value):,.2f}"
+
+
+def _key_check(result: _Result, transport: httpx.BaseTransport | None = None) -> None:
+    """The key is set and OpenRouter's key endpoint answers. Prints remaining
+    credit and the cap, never the key."""
+    key = os.environ.get(OPENROUTER_KEY_ENV, "")
+    if not key:
+        result.add("OpenRouter key", False, f"{OPENROUTER_KEY_ENV} unset")
+        return
+    try:
+        with httpx.Client(transport=transport or _KEY_TRANSPORT, timeout=10.0) as client:
+            resp = client.get(
+                f"{DEFAULT_BASE_URL}/key", headers={"Authorization": f"Bearer {key}"}
+            )
+    except httpx.HTTPError as exc:
+        result.add("OpenRouter key", False, f"key endpoint unreachable: {type(exc).__name__}")
+        return
+    if resp.status_code != 200:
+        result.add("OpenRouter key", False, f"key endpoint answered HTTP {resp.status_code}")
+        return
+    try:
+        data = resp.json()["data"]
+        limit, usage, remaining = data["limit"], data["usage"], data["limit_remaining"]
+    except (ValueError, KeyError, TypeError):
+        result.add("OpenRouter key", False, "key endpoint returned an unexpected body")
+        return
+    if limit is None or remaining is None:
+        detail = f"no spend cap on this key; usage {_money(usage)}"
+    else:
+        detail = f"{_money(remaining)} remaining of {_money(limit)} cap (usage {_money(usage)})"
+    result.add("OpenRouter key", True, detail)
+
+
+def run_doctor(
+    *, probe: bool = True, egress: bool = True, runs_dir: str | Path = "runs"
+) -> int:
     """Run all checks, print a report, return process exit code."""
     result = _Result()
     env = _env_checks(result)
+    _key_check(result)
     loaded = _sdk_check(result, env["domain"])
     if env["domain"]:
         _dns_check(result, env["domain"])
@@ -223,7 +336,12 @@ def run_doctor(*, probe: bool = True, egress: bool = True) -> int:
     if probe and loaded is not None and env["domain"] and env["key"]:
         _probe_check(result)
         if egress:
-            _egress_check(result, loaded, env["template"])
+            required = os.environ.get(CODE_RUNTIME_ENV, "") == ISOLATED_CODE_RUNTIME
+            state = _egress_check(result, loaded, env["template"], required=required)
+            try:
+                write_egress_cache(runs_dir, state, env["domain"], env["template"])
+            except OSError as exc:
+                result.add("egress cache", False, f"cannot write under {runs_dir}: {exc}")
     elif probe:
         result.add("sandbox probe", False, "skipped — earlier checks failed")
 

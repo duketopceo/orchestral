@@ -2736,6 +2736,23 @@ def _attach_story(
     return payload
 
 
+# same wording as basisNote() in ui/js/util.js
+_BASIS_NOTE = {
+    "billed": "Billed by the provider",
+    "mixed": "Part billed, part calibrated from the rate card",
+    "calibrated": "Calibrated from the rate card",
+}
+
+
+def _cell_cost_basis(metas: list[Any]) -> str | None:
+    """'billed' when every run was provider-priced, 'calibrated' when none
+    was, else 'mixed'. A run with no billed calls counts as calibrated."""
+    if not metas:
+        return None
+    bases = {getattr(m, "cost_basis", None) or "calibrated" for m in metas}
+    return bases.pop() if len(bases) == 1 else "mixed"
+
+
 def _story_metrics(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if payload.get("kind") == "run":
         verdict = "PASS" if payload.get("passes") else "FAIL" if payload.get("passes") is False else NULL_GLYPH
@@ -2787,7 +2804,7 @@ def _story_metrics(payload: dict[str, Any]) -> list[dict[str, Any]]:
             "id": "cost",
             "label": "Billed spend",
             "value": fmt_money(float(payload.get('cost_usd') or 0)),
-            "detail": "billed by the provider" + (
+            "detail": _BASIS_NOTE.get(str(payload.get("cost_basis")), "Spend") + (
                 f" · {fmt_tokens(tpp)} output tokens per pass" if tpp is not None else ""),
             "tone": "cost",
         },
@@ -2911,6 +2928,7 @@ def card_payload(
             "judge_pass_rate": judge_passed_n / judged_n if judged_n else None,
             "judge_score_mean": round(sum(judged_scores) / len(judged_scores), 3) if judged_scores else None,
             "cost_usd": round(sum(costs), 4),
+            "cost_basis": _cell_cost_basis(finished),
             "cost_median": round(statistics.median(costs), 4) if costs else None,
             "output_tokens_per_pass": output_tokens_per_pass(evidence),
             "members_total": members_total or None,

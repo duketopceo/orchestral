@@ -138,7 +138,7 @@ export async function viewLeaderboard(params) {
       <th>#</th><th>Pairing</th><th class="t-num" title="Verdicted evidence runs / total real runs">Evidence</th>
       <th class="t-num">Pass</th><th class="t-num" data-pri="2" title="Macro-averaged pass rate: mean of per-task rates, every task equal weight">Macro</th><th class="t-num">95% CI</th><th class="t-num">Judge</th>
       ${rows.some(r => r.bt) ? '<th class="t-num" data-pri="2" title="Bradley-Terry rating from position-swapped judge battles on the same tasks; 1.0 is average strength">BT</th>' : ""}
-      <th class="t-num">Fail</th><th class="t-num" title="Billed spend (provider-reported) over full passes">Billed cost / pass</th><th class="t-num" data-pri="2" title="Output tokens over verdicted evidence runs, per full pass">Out tokens / pass</th><th class="t-num" title="Billed spend across all real runs">Billed cost</th>
+      <th class="t-num">Fail</th><th class="t-num" title="Spend over full passes: billed where the provider reported it, else calibrated from the rate card">Billed cost / pass</th><th class="t-num" data-pri="2" title="Output tokens over verdicted evidence runs, per full pass">Out tokens / pass</th><th class="t-num" title="Spend across all real runs: billed where the provider reported it, else calibrated from the rate card">Billed cost</th>
       <th class="t-num" data-pri="3">p50</th><th class="t-num" data-pri="3">p90</th>
       <th data-pri="3">Rationale</th><th></th>
     </tr></thead><tbody>` +

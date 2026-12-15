@@ -1,4 +1,5 @@
-"""U10: output tokens per full pass, on the same population as cost per pass."""
+"""U10: output tokens per full pass, over verdicted evidence runs (cost per pass
+counts every real run)."""
 
 from __future__ import annotations
 
@@ -73,6 +74,10 @@ class TestOutputTokensPerPass(unittest.TestCase):
         chip = next(c for c in card["story"]["metrics"] if c["id"] == "cost")
         self.assertEqual(chip["label"], "Billed spend")
         self.assertIn("20.0k output tokens per pass", chip["detail"])
+        # no provider-priced calls were recorded, so the spend is rate-card
+        self.assertEqual(card["cost_basis"], "calibrated")
+        self.assertTrue(chip["detail"].startswith("Calibrated from the rate card"))
+        self.assertNotIn("billed by the provider", chip["detail"].lower())
 
 
 if __name__ == "__main__":

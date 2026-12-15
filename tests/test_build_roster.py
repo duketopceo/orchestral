@@ -45,6 +45,19 @@ class TestPinRule(unittest.TestCase):
         pin = br.pick_pin("deepseek/x", [_ep("Novita", None), _ep("DeepInfra", "fp8")])
         self.assertEqual(pin["provider_name"], "DeepInfra")
 
+    def test_standard_tier_beats_flex_and_priority_on_the_same_host(self) -> None:
+        # flex/priority are service tiers with their own latency, throttling
+        # and price; a benchmark pins the standard endpoint
+        eps = [_ep("DeepInfra", "fp8", uptime=99.9, tag="deepinfra/fp8/flex"),
+               _ep("DeepInfra", "fp8", uptime=98.0, tag="deepinfra/fp8"),
+               _ep("DeepInfra", "fp8", uptime=99.9, tag="deepinfra/fp8/priority")]
+        self.assertEqual(br.pick_pin("deepseek/x", eps)["tag"], "deepinfra/fp8")
+
+    def test_service_tier_does_not_outrank_the_vendor(self) -> None:
+        eps = [_ep("DeepInfra", "fp8", tag="deepinfra/fp8"),
+               _ep("DeepSeek", "fp8", tag="deepseek/flex")]
+        self.assertEqual(br.pick_pin("deepseek/x", eps)["tag"], "deepseek/flex")
+
     def test_fp4_beats_int4(self) -> None:
         pin = br.pick_pin("deepseek/x", [_ep("Chutes", "int4"), _ep("Together", "fp4")])
         self.assertEqual(pin["provider_name"], "Together")
@@ -76,6 +89,13 @@ class TestBuildRows(unittest.TestCase):
         self.assertIn(br.TIER1_ORCHESTRATORS[0], str(cm.exception))
 
 
+    def test_tier1_model_with_no_endpoint_exits_naming_it(self) -> None:
+        mid = br.TIER1_WORKERS[0]
+        with self.assertRaises(SystemExit) as cm:
+            self._rows([_model(mid)], {mid: []})
+        self.assertIn(mid, str(cm.exception))
+
+
 class TestOutputs(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
@@ -92,6 +112,8 @@ class TestOutputs(unittest.TestCase):
         committed = (ROOT / "docs" / "models" / "roster-2026-12.csv").read_bytes()
         self.assertEqual((self.tmp / "roster-2026-12.csv").read_bytes(), committed)
         self.assertEqual((self.tmp / "roster.csv").read_bytes(), committed)
+        self.assertEqual((self.tmp / "roster.md").read_bytes(),
+                         (ROOT / "docs" / "models" / "roster.md").read_bytes())
 
     def test_existing_dated_roster_is_never_overwritten(self) -> None:
         (self.tmp / "roster-2026-12.csv").write_text("frozen\n")
@@ -115,14 +137,35 @@ class TestOutputs(unittest.TestCase):
         slugs = [m.slug for m in load_models(cfg_dir)]
         self.assertEqual(len(slugs), len(set(slugs)), "a slug is defined twice")
         self.assertGreater(len(wave), 20)
+        self.assertEqual(out.read_bytes(), (ROOT / "models" / "wave-2026-12.yaml").read_bytes())
         with open(self.tmp / "roster.csv", newline="") as f:
-            pins = {r["id"]: r["pin_tag"] for r in csv.DictReader(f)}
+            rows = list(csv.DictReader(f))
+        pins = {r["id"]: r["pin_tag"] for r in rows}
+        orch = [r for r in rows if r["tier"] == "1" and r["role"] == "orchestrator"
+                and float(r["in_usd_mtok"]) >= 0]
+        top_out = max(float(r["out_usd_mtok"]) for r in orch)
+        routers = [m for m in wave if m.slug.startswith("openrouter/")]
+        self.assertTrue(routers)
         for m in wave:
-            if m.slug.startswith("openrouter/"):
+            if m in routers:
                 self.assertNotIn("provider_pin", m.metadata)
+                self.assertIs(m.metadata.get("router"), True)
+                self.assertEqual(m.output_price_per_mtok, top_out)
                 continue
             self.assertEqual(m.metadata["provider_pin"], [pins[m.slug]])
+            self.assertEqual(m.metadata["roster_wave"], "2026-12")
             self.assertGreater(m.output_price_per_mtok, 0)
+
+    def test_wave_config_with_no_new_model_exits(self) -> None:
+        cfg_dir = self.tmp / "models"
+        cfg_dir.mkdir()
+        for f in (ROOT / "models").glob("*.yaml"):
+            name = "earlier.yaml" if f.name.startswith("wave-") else f.name
+            (cfg_dir / name).write_text(f.read_text())
+        res = self._run("--emit-wave-config", str(cfg_dir / "wave-2026-12.yaml"),
+                        "--models-dir", str(cfg_dir))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no Tier 1 model", res.stderr)
 
 
 class TestSnapshotFixture(unittest.TestCase):

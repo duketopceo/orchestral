@@ -15,7 +15,8 @@ Tiers:
     X  excluded   specialist, image/audio, router, duplicate, or no live provider
 
 Pin rule, in order: the model vendor's own endpoint (or its official cloud)
-first; then declared precision bf16/fp16/fp32, fp8, int8, unknown, fp4/int4;
+first; then the standard service tier over flex/priority/fast variants of the
+same host; then declared precision bf16/fp16/fp32, fp8, int8, unknown, fp4/int4;
 then 1-day uptime; then output price. Runs send
 provider={"order": [pin], "allow_fallbacks": false}, so a score moves only
 when the model does.
@@ -155,6 +156,9 @@ def load_snapshot(path: Path) -> dict:
     return snap
 
 
+SERVICE_TIERS = frozenset({"flex", "priority", "fast"})
+
+
 def pick_pin(model_id: str, endpoints: list[dict]) -> dict | None:
     firsts = FIRST_PARTY.get(model_id.split("/")[0], [])
     live = [e for e in endpoints if e.get("status", 0) == 0] or endpoints
@@ -162,7 +166,10 @@ def pick_pin(model_id: str, endpoints: list[dict]) -> dict | None:
     def key(e: dict):
         name = e["provider_name"].lower()
         party = next((i for i, f in enumerate(firsts) if name.startswith(f.lower())), 99)
-        return (party, PRECISION_RANK.get(e.get("quantization"), 3),
+        # flex/priority/fast are service tiers (own latency, throttling and
+        # price): the standard endpoint wins on the same host
+        tier = 1 if (e.get("tag") or "").rsplit("/", 1)[-1] in SERVICE_TIERS else 0
+        return (party, tier, PRECISION_RANK.get(e.get("quantization"), 3),
                 -(e.get("uptime_last_1d") or 0), float(e["pricing"].get("completion") or 0))
 
     return min(live, key=key) if live else None
@@ -231,6 +238,10 @@ def build_rows(snap: dict, tier1: set[str] | None = None) -> list[dict]:
             "pin_uptime_1d": round(chosen["uptime_last_1d"], 1) if chosen.get("uptime_last_1d") is not None else "",
             "note": note,
         })
+    unpinned = sorted(r["id"] for r in rows if r["tier"] == "1" and not r["pin_tag"]
+                      and not r["id"].startswith("openrouter/"))
+    if unpinned:
+        raise SystemExit(f"Tier 1 ids with no live endpoint to pin: {', '.join(unpinned)}")
     rows.sort(key=lambda r: (r["tier"], r["role"], r["vendor"], r["released"], r["id"]))
     return rows
 
@@ -335,8 +346,12 @@ def main() -> None:
         target = Path(args.emit_wave_config)
         existing = {str(m.get("slug", "")).lstrip("~")
                     for f in sorted(Path(args.models_dir).glob("*.yaml"))
-                    if f.resolve() != target.resolve()
+                    if f.name != f"wave-{args.wave}.yaml" and f.resolve() != target.resolve()
                     for m in (yaml.safe_load(f.read_text()) or {}).get("models", [])}
+        if not any(r["tier"] == "1" and r["id"] not in existing for r in rows):
+            print(f"error: no Tier 1 model left for {target} after skipping "
+                  f"those configured in {args.models_dir}", file=sys.stderr)
+            raise SystemExit(1)
         target.write_text(wave_config(rows, existing, args.wave))
     print(f"wrote {dated}, roster.csv and roster.md: {dict(Counter(r['tier'] for r in rows))}")
 

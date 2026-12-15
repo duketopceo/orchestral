@@ -40,7 +40,7 @@ models:
   context: 1048576
   metadata:
     provider_pin:
-    - google-ai-studio/flex
+    - google-ai-studio
     roster_wave: 2026-12
 - slug: google/gemini-4-hydrogen
   name: Gemini 4 Hydrogen
@@ -50,7 +50,7 @@ models:
   context: 1048576
   metadata:
     provider_pin:
-    - google-ai-studio/priority
+    - google-ai-studio
     roster_wave: 2026-12
 - slug: google/gemini-4-neon
   name: Gemini 4 Neon
@@ -60,7 +60,7 @@ models:
   context: 1048576
   metadata:
     provider_pin:
-    - google-ai-studio/flex
+    - google-ai-studio
     roster_wave: 2026-12
 - slug: meta/muse-spark-open
   name: Muse Spark Open
@@ -100,7 +100,7 @@ models:
   context: 1050000
   metadata:
     provider_pin:
-    - openai/flex
+    - openai
     roster_wave: 2026-12
 - slug: openai/gpt-6.2-sol
   name: GPT-6.2 Sol
@@ -208,7 +208,7 @@ models:
   context: 1048576
   metadata:
     provider_pin:
-    - deepinfra/fp8/flex
+    - cohere/fp8
     roster_wave: 2026-12
 - slug: deepseek/deepseek-v4.1-flash-1214
   name: DeepSeek V4.1 Flash 1214

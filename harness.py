@@ -360,6 +360,44 @@ def _check_provider_envs(args: argparse.Namespace, *models: ModelConfig | None) 
         sys.exit(1)
 
 
+def _oracle_bearing(task: Any) -> bool:
+    """A task whose hidden verifier source ships to the sandbox."""
+    meta = task.metadata or {}
+    return bool(meta.get("tests") or meta.get("test_files"))
+
+
+def _check_egress_gate(
+    args: argparse.Namespace, *tasks: Any, dry_run: bool = False,
+    honor_dry_run_flag: bool = True,
+) -> None:
+    """Refuse oracle-bearing runs on the isolated runtime unless the last
+    `harness.py doctor` proved guest egress closed for this endpoint within the
+    hour. The cached verdict avoids booting a sandbox per run; a missing,
+    stale or other-endpoint verdict reads as unknown and refuses. ``dry_run``
+    lets a caller whose work is dry for a reason other than the flag (a
+    recovered dry-run orphan) skip the gate. A caller whose --dry-run still
+    executes oracle suites (revalidate) passes ``honor_dry_run_flag=False``."""
+    if dry_run or (honor_dry_run_flag and getattr(args, "dry_run", False)):
+        return
+    if os.environ.get(CODE_RUNTIME_ENV, "").strip().lower() != ISOLATED_CODE_RUNTIME:
+        return
+    if not any(_oracle_bearing(t) for t in tasks if t is not None):
+        return
+    from orchestral.cubeexec import DEFAULT_TEMPLATE, E2B_TEMPLATE_ENV
+    from orchestral.doctor import read_egress_state
+
+    template = os.environ.get(E2B_TEMPLATE_ENV, "").strip() or DEFAULT_TEMPLATE
+    state = read_egress_state(args.runs_dir, os.environ.get("E2B_DOMAIN", ""), template)
+    if state != "closed":
+        print(
+            f"Guest egress is {state} for this sandbox endpoint: oracle-bearing tasks "
+            "need egress proven closed. Deny egress at the deployment, then run "
+            "`harness.py doctor` (a closed result is valid for one hour), or pass --dry-run.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
 _CF_HOOK_CLIENT: Any = None
 
 
@@ -605,6 +643,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     task = load_task(_task_from_arg(args.task, args.tasks_dir))
     orchestrator = replace(_model_from_arg(args.orchestrator, args.models_dir, known), role="orchestrator")
     worker = _apply_retry_limit(replace(_model_from_arg(args.worker, args.models_dir, known), role="worker"), args)
+    _check_egress_gate(args, task)
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
 
     group, n_reps = _resolve_replicates(args)
@@ -701,6 +740,7 @@ def cmd_recover(args: argparse.Namespace) -> None:
     task = load_task(task_path)
     orchestrator = replace(_model_from_arg(meta.orchestrator, args.models_dir, known), role="orchestrator")
     worker = _apply_retry_limit(replace(_model_from_arg(meta.worker, args.models_dir, known), role="worker"), args)
+    _check_egress_gate(args, task, dry_run=bool(meta.dry_run))
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
     cfg = meta.config or {}
     dry_run = bool(meta.dry_run) or bool(getattr(args, "dry_run", False))
@@ -776,6 +816,7 @@ def cmd_grid(args: argparse.Namespace) -> None:
     if not orchestrators or not workers:
         print("No orchestrator/worker models configured for this task type. Pass --orchestrators and --workers, or add role/modalities fields in models/*.yaml.")
         sys.exit(1)
+    _check_egress_gate(args, task)
     _check_provider_envs(args, *orchestrators, *workers, judge, *extra_judges)
     results: list[dict[str, Any]] = []
 
@@ -872,6 +913,7 @@ def cmd_batch(args: argparse.Namespace) -> None:
 
     orchestrator = replace(_model_from_arg(args.orchestrator, args.models_dir, known), role="orchestrator")
     worker = _apply_retry_limit(replace(_model_from_arg(args.worker, args.models_dir, known), role="worker"), args)
+    _check_egress_gate(args, *(load_task(path) for path in paths))
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
 
     results: list[dict[str, Any]] = []
@@ -962,6 +1004,7 @@ def cmd_experiment(args: argparse.Namespace) -> None:
     models: dict[str, ModelConfig] = {}
     for slug in matrix.orchestrators + matrix.workers:
         models[slug] = resolve_model(slug, args.models_dir, known)
+    _check_egress_gate(args, *tasks.values())
     _check_provider_envs(
         args,
         *[replace(models[s], role="orchestrator") for s in matrix.orchestrators],
@@ -1160,6 +1203,7 @@ def cmd_ablate(args: argparse.Namespace) -> None:
     task = load_task(_task_from_arg(args.task, args.tasks_dir))
     orchestrator = replace(_model_from_arg(args.orchestrator, args.models_dir, known), role="orchestrator")
     base_worker = _model_from_arg(args.worker, args.models_dir, known)
+    _check_egress_gate(args, task)
     _check_provider_envs(args, orchestrator, base_worker, judge, *extra_judges)
 
     group, n_reps = _resolve_replicates(args)
@@ -2093,10 +2137,23 @@ def cmd_judge(args: argparse.Namespace) -> None:
 
 def cmd_revalidate(args: argparse.Namespace) -> None:
     """Replay mechanical validators on stored artifacts - repairs the score axis."""
-    from orchestral.revalidate import revalidate_runs
+    from orchestral.revalidate import revalidate_runs, revalidate_tasks
 
+    store = RunStore(args.runs_dir)
+    # revalidation replays oracle suites in the sandbox on stored model
+    # artifacts, so it needs the same proven-closed egress as a live run
+    _check_egress_gate(
+        args,
+        *revalidate_tasks(
+            store,
+            run_group=args.group, task_id=args.task,
+            orchestrator=args.orchestrator, worker=args.worker,
+            limit=args.limit, tasks_dir=Path(args.tasks_dir),
+        ),
+        honor_dry_run_flag=False,
+    )
     result = revalidate_runs(
-        RunStore(args.runs_dir),
+        store,
         run_group=args.group, task_id=args.task,
         orchestrator=args.orchestrator, worker=args.worker,
         limit=args.limit, dry_run=args.dry_run,
@@ -2370,7 +2427,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     to api.<domain>, and a live create/exec/destroy probe through the adapter."""
     from orchestral.doctor import run_doctor
 
-    return run_doctor(probe=not args.no_probe)
+    return run_doctor(probe=not args.no_probe, runs_dir=args.runs_dir)
 
 
 def cmd_audit(args: argparse.Namespace) -> None:
@@ -3002,13 +3059,15 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser(
         "doctor",
         help="Preflight the isolated code runtime: env contract, SDK surface, "
-             "api.<domain> DNS/TLS, and a real sandbox create/exec/destroy probe",
+             "api.<domain> DNS/TLS, a real sandbox create/exec/destroy probe, "
+             "required guest-egress check, and the OpenRouter key",
     )
     doctor.add_argument(
         "--no-probe",
         action="store_true",
         help="Skip the live sandbox probe (env/SDK/DNS/TLS checks only)",
     )
+    _add_global_dir_flag(doctor, "--runs-dir", "Root directory for run data (holds the cached egress result)")
     doctor.set_defaults(func=cmd_doctor)
 
     sync = sub.add_parser(

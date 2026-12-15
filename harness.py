@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -75,6 +76,7 @@ from orchestral.format import (
 )
 from orchestral.holdout import DEFAULT_ARM_SIZE, DEFAULT_SEED, generate_arm, materialize
 from orchestral.judge import DEFAULT_JUDGE
+from orchestral.pins import PinError, is_router, load_pin_csv, parse_pin_overrides
 from orchestral.planners import available_prompt_variants, load_prompt_variant
 from orchestral.pricing import DEFAULT_DRIFT_THRESHOLD, pricing_drift
 from orchestral.privacy import scrub_all
@@ -99,6 +101,110 @@ def _model_from_arg(slug: str, models_dir: str = "models", known: dict[str, Mode
     # If the slug is not in the config, treat it as an ad-hoc model with
     # cheap defaults - the shared resolver every launch surface uses.
     return resolve_model(slug, models_dir, known)
+
+
+def _load_pins(args: argparse.Namespace) -> None:
+    """Resolve --pin-from / --pin once into `args.pin_map` (id -> pin tag).
+    The overrides land after the file so they win."""
+    pin_from = getattr(args, "pin_from", None)
+    overrides = getattr(args, "pin", None) or []
+    if not pin_from and not overrides:
+        args.pin_map = None
+        return
+    try:
+        pins = load_pin_csv(pin_from) if pin_from else {}
+        pins.update(parse_pin_overrides(overrides))
+    except PinError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
+    args.pin_map = pins
+
+
+MEDIA_TASK_TYPES = ("image", "video")
+MEDIA_PIN_REASON = (
+    "image/video delegation does not go through chat(), so a worker pin would not be sent"
+)
+
+
+def _media_worker_blocker(tasks: Iterable[TaskSpec]) -> str | None:
+    """Why a worker pin cannot be enforced for these tasks, or None."""
+    if any(t.type in MEDIA_TASK_TYPES for t in tasks):
+        return MEDIA_PIN_REASON
+    return None
+
+
+def _worker_blocked(*tasks: TaskSpec) -> dict[int, str]:
+    """`blocked` for an (orchestrator, worker) `_pin_models` call."""
+    why = _media_worker_blocker(tasks)
+    return {1: why} if why else {}
+
+
+def _pin_exemption(m: ModelConfig, blocked: str | None) -> str | None:
+    """Why this model instance must stay unpinned, or None when a pin applies.
+    Routers choose their own host; a model that does not route through
+    OpenRouter (including executor workers) has no `provider.order` to set;
+    `blocked` is a caller-supplied reason (worker path cannot send a pin)."""
+    if is_router(m.slug):
+        return "a router picks its own endpoint"
+    provider = provider_key(m)[0]
+    if provider != "openrouter":
+        return f"it does not route through OpenRouter (provider {provider!r})"
+    return blocked
+
+
+def _pin_models(
+    args: argparse.Namespace,
+    *models: ModelConfig,
+    blocked: dict[int, str] | None = None,
+) -> list[ModelConfig]:
+    """Set `metadata.provider_pin` on orchestrator/worker models from the
+    loaded pin map. With --pin-from, a model with no pin fails the launch
+    before any call, except exempt models (see `_pin_exemption`): those run
+    unpinned, ignore a roster entry, and exit 1 on an explicit --pin.
+    `blocked` maps a position in `models` to the reason that instance's
+    path cannot send a pin. The judge never comes through here."""
+    pins = getattr(args, "pin_map", None)
+    if pins is None:
+        return list(models)
+    blocked = blocked or {}
+    overrides = parse_pin_overrides(getattr(args, "pin", None) or [])
+    out: list[ModelConfig] = []
+    missing: list[str] = []
+    refused: list[str] = []
+    for i, m in enumerate(models):
+        why = _pin_exemption(m, blocked.get(i))
+        if why:
+            out.append(m)
+            if m.slug in overrides:
+                refused.append(f"{m.slug} ({why})")
+            continue
+        pin = pins.get(m.slug)
+        if pin:
+            out.append(replace(m, metadata={**(m.metadata or {}), "provider_pin": [pin]}))
+        else:
+            out.append(m)
+            if getattr(args, "pin_from", None):
+                missing.append(m.slug)
+    if refused:
+        print(f"--pin: cannot pin: {'; '.join(sorted(set(refused)))}", file=sys.stderr)
+        sys.exit(1)
+    if missing:
+        names = ", ".join(sorted(set(missing)))
+        print(f"--pin-from: no pin for model(s): {names}", file=sys.stderr)
+        sys.exit(1)
+    stray = sorted(set(overrides) - {m.slug for m in models})
+    if stray:
+        print(f"--pin: model(s) not in this run: {', '.join(stray)}", file=sys.stderr)
+        sys.exit(1)
+    return out
+
+
+def _restore_pin(model: ModelConfig, stored: Any) -> ModelConfig:
+    """Carry a stored run config's provider pin onto a re-resolved model."""
+    pin = ((stored or {}).get("metadata") or {}).get("provider_pin") if isinstance(stored, dict) else None
+    if not pin:
+        return model
+    return replace(model, metadata={**(model.metadata or {}), "provider_pin": list(pin)})
 
 
 def _slugs_from_arg(arg: str) -> list[str]:
@@ -226,6 +332,7 @@ def _run_preamble(args: argparse.Namespace) -> tuple[RunStore, dict[str, ModelCo
         print("--judge-cost-cap must be >= 0", file=sys.stderr)
         sys.exit(1)
     _check_prompt_variant(args)
+    _load_pins(args)
     store = RunStore(args.runs_dir)
     _budget_check(args, store, 1)
     known = _model_map(args.models_dir)
@@ -641,8 +748,13 @@ def _billed(store: RunStore, meta: Any) -> float:
 def cmd_run(args: argparse.Namespace) -> None:
     store, known, judge, extra_judges = _run_preamble(args)
     task = load_task(_task_from_arg(args.task, args.tasks_dir))
-    orchestrator = replace(_model_from_arg(args.orchestrator, args.models_dir, known), role="orchestrator")
-    worker = _apply_retry_limit(replace(_model_from_arg(args.worker, args.models_dir, known), role="worker"), args)
+    orchestrator, worker = _pin_models(
+        args,
+        _model_from_arg(args.orchestrator, args.models_dir, known),
+        _model_from_arg(args.worker, args.models_dir, known),
+        blocked=_worker_blocked(task))
+    orchestrator = replace(orchestrator, role="orchestrator")
+    worker = _apply_retry_limit(replace(worker, role="worker"), args)
     _check_egress_gate(args, task)
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
 
@@ -738,11 +850,21 @@ def cmd_recover(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
     task = load_task(task_path)
-    orchestrator = replace(_model_from_arg(meta.orchestrator, args.models_dir, known), role="orchestrator")
-    worker = _apply_retry_limit(replace(_model_from_arg(meta.worker, args.models_dir, known), role="worker"), args)
     _check_egress_gate(args, task, dry_run=bool(meta.dry_run))
-    _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
     cfg = meta.config or {}
+    orchestrator, worker = _pin_models(
+        args,
+        _model_from_arg(meta.orchestrator, args.models_dir, known),
+        _model_from_arg(meta.worker, args.models_dir, known),
+        blocked=_worker_blocked(task))
+    if getattr(args, "pin_map", None) is None:
+        # no pin flags: the replacement keeps the orphan's own endpoints
+        orchestrator, worker = (
+            _restore_pin(m, cfg.get(role)) for m, role in
+            ((orchestrator, "orchestrator"), (worker, "worker")))
+    orchestrator = replace(orchestrator, role="orchestrator")
+    worker = _apply_retry_limit(replace(worker, role="worker"), args)
+    _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
     dry_run = bool(meta.dry_run) or bool(getattr(args, "dry_run", False))
     claimed = False
     if not dry_run:
@@ -816,6 +938,11 @@ def cmd_grid(args: argparse.Namespace) -> None:
     if not orchestrators or not workers:
         print("No orchestrator/worker models configured for this task type. Pass --orchestrators and --workers, or add role/modalities fields in models/*.yaml.")
         sys.exit(1)
+    media = _media_worker_blocker([task])
+    pinned = _pin_models(
+        args, *orchestrators, *workers,
+        blocked={len(orchestrators) + j: media for j in range(len(workers))} if media else None)
+    orchestrators, workers = pinned[:len(orchestrators)], pinned[len(orchestrators):]
     _check_egress_gate(args, task)
     _check_provider_envs(args, *orchestrators, *workers, judge, *extra_judges)
     results: list[dict[str, Any]] = []
@@ -911,8 +1038,13 @@ def cmd_batch(args: argparse.Namespace) -> None:
                 raise FileNotFoundError(f"No task found for id '{t}' in {args.tasks_dir}")
             paths.append(p)
 
-    orchestrator = replace(_model_from_arg(args.orchestrator, args.models_dir, known), role="orchestrator")
-    worker = _apply_retry_limit(replace(_model_from_arg(args.worker, args.models_dir, known), role="worker"), args)
+    orchestrator, worker = _pin_models(
+        args,
+        _model_from_arg(args.orchestrator, args.models_dir, known),
+        _model_from_arg(args.worker, args.models_dir, known),
+        blocked=_worker_blocked(*[load_task(p) for p in paths]))
+    orchestrator = replace(orchestrator, role="orchestrator")
+    worker = _apply_retry_limit(replace(worker, role="worker"), args)
     _check_egress_gate(args, *(load_task(path) for path in paths))
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
 
@@ -1001,21 +1133,32 @@ def cmd_experiment(args: argparse.Namespace) -> None:
         return
 
     store, known, judge, extra_judges = _run_preamble(args)
-    models: dict[str, ModelConfig] = {}
-    for slug in matrix.orchestrators + matrix.workers:
-        models[slug] = resolve_model(slug, args.models_dir, known)
+    # keyed by (role, slug): one slug can be an orchestrator (pinned) and a
+    # media worker (no pin path) in the same matrix
+    keys = list(dict.fromkeys(
+        [("orchestrator", s) for s in matrix.orchestrators]
+        + [("worker", s) for s in matrix.workers]))
+    media = _media_worker_blocker(tasks.values())
+    exp_blocked = (
+        {i: media for i, (role, _) in enumerate(keys) if role == "worker"} if media else None)
+    models: dict[tuple[str, str], ModelConfig] = dict(zip(
+        keys,
+        _pin_models(
+            args, *[resolve_model(s, args.models_dir, known) for _, s in keys],
+            blocked=exp_blocked),
+        strict=True))
     _check_egress_gate(args, *tasks.values())
     _check_provider_envs(
         args,
-        *[replace(models[s], role="orchestrator") for s in matrix.orchestrators],
-        *[replace(models[s], role="worker") for s in matrix.workers],
+        *[replace(models[("orchestrator", s)], role="orchestrator") for s in matrix.orchestrators],
+        *[replace(models[("worker", s)], role="worker") for s in matrix.workers],
         judge,
         *extra_judges,
     )
 
     def _launch(cell: Cell, arm: str, rep: int, group: str, seed: int | None) -> RunMeta:
-        orchestrator = replace(models[cell.orchestrator], role="orchestrator")
-        worker = _apply_retry_limit(replace(models[cell.worker], role="worker"), args)
+        orchestrator = replace(models[("orchestrator", cell.orchestrator)], role="orchestrator")
+        worker = _apply_retry_limit(replace(models[("worker", cell.worker)], role="worker"), args)
         kwargs = _runner_kwargs(
             args, store, run_group=group, replicate=rep, seed=seed,
             jev_assist=(arm == "jev"),
@@ -1201,8 +1344,12 @@ def cmd_ablate(args: argparse.Namespace) -> None:
 
     store, known, judge, extra_judges = _run_preamble(args)
     task = load_task(_task_from_arg(args.task, args.tasks_dir))
-    orchestrator = replace(_model_from_arg(args.orchestrator, args.models_dir, known), role="orchestrator")
-    base_worker = _model_from_arg(args.worker, args.models_dir, known)
+    orchestrator, base_worker = _pin_models(
+        args,
+        _model_from_arg(args.orchestrator, args.models_dir, known),
+        _model_from_arg(args.worker, args.models_dir, known),
+        blocked=_worker_blocked(task))
+    orchestrator = replace(orchestrator, role="orchestrator")
     _check_egress_gate(args, task)
     _check_provider_envs(args, orchestrator, base_worker, judge, *extra_judges)
 
@@ -2647,6 +2794,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_global_dir_flag(validate, "--models-dir", "Model config directory")
     validate.set_defaults(func=cmd_validate)
 
+    def _add_pin_flags(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--pin-from", default=None, metavar="CSV",
+                        help="Roster CSV: pin every orchestrator/worker to its pin_tag provider endpoint with fallbacks off. Fails before any call when a non-router model has no pin")
+        sp.add_argument("--pin", action="append", default=[], metavar="MODEL=PIN",
+                        help="Override one model's pin (repeatable; applied after --pin-from)")
+
     def _add_run_flags(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--planner", default="raw", choices=["raw", "ce-plan"], help="Orchestrator planning strategy: raw or ce-plan")
         sp.add_argument("--judge", default=None, help=f"Judge model slug - comma list allowed (first is primary report.judge, the rest land in report.judges; default {DEFAULT_JUDGE}; vision-capable slugs for image tasks)")
@@ -2682,6 +2835,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--allow-agent-exec", action="store_true",
                         default=_env_flag("ORCHESTRAL_ALLOW_AGENT_EXEC"),
                         help="Opt in to executor workers (agent CLIs run with your OS privileges; env ORCHESTRAL_ALLOW_AGENT_EXEC)")
+        _add_pin_flags(sp)
 
     run = sub.add_parser("run", help="Run one orchestrator × worker pairing")
     run.add_argument("--task", required=True, help="Task id or path")
@@ -2744,6 +2898,7 @@ def build_parser() -> argparse.ArgumentParser:
     experiment.add_argument("--allow-agent-exec", action="store_true",
                             default=_env_flag("ORCHESTRAL_ALLOW_AGENT_EXEC"),
                             help="Opt in to executor workers (env ORCHESTRAL_ALLOW_AGENT_EXEC)")
+    _add_pin_flags(experiment)
     experiment.set_defaults(func=cmd_experiment)
 
     ablate = sub.add_parser("ablate", help="Sweep one knob (retry_limit, prompt_variant) for a pairing")

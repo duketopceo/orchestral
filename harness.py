@@ -148,6 +148,14 @@ def _pin_models(args: argparse.Namespace, *models: ModelConfig) -> list[ModelCon
     return out
 
 
+def _restore_pin(model: ModelConfig, stored: Any) -> ModelConfig:
+    """Carry a stored run config's provider pin onto a re-resolved model."""
+    pin = ((stored or {}).get("metadata") or {}).get("provider_pin") if isinstance(stored, dict) else None
+    if not pin:
+        return model
+    return replace(model, metadata={**(model.metadata or {}), "provider_pin": list(pin)})
+
+
 def _slugs_from_arg(arg: str) -> list[str]:
     return [s.strip() for s in arg.split(",") if s.strip()]
 
@@ -751,14 +759,19 @@ def cmd_recover(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
     task = load_task(task_path)
+    cfg = meta.config or {}
     orchestrator, worker = _pin_models(
         args,
         _model_from_arg(meta.orchestrator, args.models_dir, known),
         _model_from_arg(meta.worker, args.models_dir, known))
+    if getattr(args, "pin_map", None) is None:
+        # no pin flags: the replacement keeps the orphan's own endpoints
+        orchestrator, worker = (
+            _restore_pin(m, cfg.get(role)) for m, role in
+            ((orchestrator, "orchestrator"), (worker, "worker")))
     orchestrator = replace(orchestrator, role="orchestrator")
     worker = _apply_retry_limit(replace(worker, role="worker"), args)
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
-    cfg = meta.config or {}
     dry_run = bool(meta.dry_run) or bool(getattr(args, "dry_run", False))
     claimed = False
     if not dry_run:

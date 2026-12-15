@@ -430,6 +430,9 @@ entry_points:
 - name: scripts/build-hosted-assets.py
   kind: main_guard
   via: if __name__ == "__main__"
+- name: scripts/build-roster.py
+  kind: main_guard
+  via: if __name__ == "__main__"
 - name: scripts/build-static-snapshot.py
   kind: main_guard
   via: if __name__ == "__main__"

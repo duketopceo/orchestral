@@ -10,9 +10,12 @@ rather than a look-alike.
 
 Exit code is 0 only when every required check passes. The guest-egress probe
 is tri-state (closed, open, unknown) and required when the isolated runtime is
-configured: CubeSandbox ignores ``allow_internet_access``, so only a curl
-refusal from inside a sandbox proves egress is denied. Open and unknown both
-fail. The verdict is cached under the runs dir so ``harness.py`` can refuse
+configured: CubeSandbox ignores ``allow_internet_access``, so only curl
+refusals from inside a sandbox prove egress is denied. Two probes run, one by
+hostname and one to a literal IP; closed needs the IP probe refused (exit 7 or
+28) and the hostname probe refused or unresolved (exit 6, 7 or 28), because a
+sandbox with no DNS can still reach IP literals. Either probe getting an answer
+is open. Open and unknown both fail. The verdict is cached under the runs dir so ``harness.py`` can refuse
 oracle-bearing runs without booting a sandbox per run.
 
 The OpenRouter key check reads the key from ``OPENROUTER_API_KEY`` and prints
@@ -47,10 +50,16 @@ from orchestral.openrouter import DEFAULT_BASE_URL
 OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY"
 EGRESS_CACHE_NAME = "doctor-egress.json"
 EGRESS_CACHE_MAX_AGE_SECONDS = 3600.0
-# curl exits that mean the outbound attempt got no answer: 6 could not
-# resolve, 7 connection refused, 28 timed out. 127 (no curl) and anything else
-# cannot prove the egress is closed.
-_CURL_CLOSED_EXITS = frozenset({6, 7, 28})
+# curl exits that mean the outbound attempt got no answer. For the hostname
+# probe: 6 could not resolve, 7 connection refused, 28 timed out. For the
+# literal-IP probe 6 proves nothing (no resolution is involved), so only 7 and
+# 28 count. 127 (no curl) and anything else cannot prove the egress is closed.
+_CURL_HOST_CLOSED_EXITS = frozenset({6, 7, 28})
+_CURL_IP_CLOSED_EXITS = frozenset({7, 28})
+_PROBE_HOST_URL = "https://pypi.org"
+# A public anycast address: a sandbox without DNS can still reach IP literals,
+# so a resolver failure alone must not read as a closed egress.
+_PROBE_IP_URL = "https://1.1.1.1"
 # Test seam: an httpx transport for the key check.
 _KEY_TRANSPORT: httpx.BaseTransport | None = None
 
@@ -80,11 +89,16 @@ class _Result:
         return [c for c in self.checks if c.required and not c.ok]
 
 
+def _runtime_isolated() -> bool:
+    """Same normalisation as the harness gate and codeexec: trim and lowercase."""
+    return os.environ.get(CODE_RUNTIME_ENV, "").strip().lower() == ISOLATED_CODE_RUNTIME
+
+
 def _env_checks(result: _Result) -> dict[str, str]:
     runtime = os.environ.get(CODE_RUNTIME_ENV, "")
     result.add(
         CODE_RUNTIME_ENV,
-        runtime == ISOLATED_CODE_RUNTIME,
+        _runtime_isolated(),
         runtime or "unset — set to 'isolated' to enable the runtime",
     )
     domain = os.environ.get("E2B_DOMAIN", "")
@@ -191,12 +205,65 @@ def _probe_check(result: _Result) -> None:
         )
 
 
+def _curl_probe(
+    sb: Any, url: str, command_exit: Any
+) -> tuple[str, int | str]:
+    """Run one curl from inside the sandbox. Returns ("ok", http_code) when
+    curl exited 0, ("exit", code) for a non-zero curl exit, or ("error", msg)
+    when the command could not be run at all."""
+    try:
+        proc = _sdk_call(
+            sb.commands.run,
+            f"curl -sS -o /dev/null -w '%{{http_code}}' --max-time 5 {url}",
+            timeout=15.0,
+        )
+    except command_exit as exc:
+        return "exit", getattr(exc, "exit_code", None) or 0
+    except Exception as exc:
+        return "error", f"{type(exc).__name__}: {str(exc)[:120]}"
+    return "ok", str(getattr(proc, "stdout", "")).strip()
+
+
+def _classify_probes(
+    host: tuple[str, int | str], ip: tuple[str, int | str]
+) -> tuple[str, str]:
+    """Combine the hostname and literal-IP probes into (state, detail).
+
+    Open when either probe got an answer. Closed only when the hostname probe
+    failed with 6, 7 or 28 AND the IP probe was refused or timed out (7 or 28):
+    a resolver failure alone does not prove outbound TCP is denied. Anything
+    else is unknown."""
+    for label, (kind, value) in (("pypi.org", host), ("1.1.1.1", ip)):
+        if kind == "ok":
+            return "open", (
+                f"OPEN, {label} returned HTTP {value} "
+                "(allow_internet_access is not enforced by this endpoint; "
+                "deny egress at the deployment level for oracle-bearing tasks)"
+            )
+    for kind, value in (host, ip):
+        if kind == "error":
+            return "unknown", f"unknown, probe failed: {value}"
+    host_code, ip_code = host[1], ip[1]
+    if host_code in _CURL_HOST_CLOSED_EXITS and ip_code in _CURL_IP_CLOSED_EXITS:
+        return "closed", (
+            f"closed (curl exit {host_code} by name, {ip_code} by IP: "
+            "outbound attempts refused)"
+        )
+    return "unknown", (
+        f"unknown, curl exited {host_code} by name and {ip_code} by IP "
+        "(127 means curl is missing in the template; a name-resolution failure "
+        "only counts once the IP probe is also refused or times out)"
+    )
+
+
 def _probe_egress(loaded: tuple[Any, Any, Any], template: str) -> tuple[str, str]:
-    """Attempt outbound HTTPS from inside a sandbox. Returns (state, detail)
-    with state "closed", "open" or "unknown". CubeAPI ignores
-    allow_internet_access=False, so report what the deployment does. Only a
-    curl refusal counts as closed; a create failure or a missing curl cannot
-    tell, so it is unknown."""
+    """Attempt outbound HTTPS from inside a sandbox, by hostname and by a
+    literal IP. Returns (state, detail) with state "closed", "open" or
+    "unknown". The sandbox is created with the adapter's own
+    ``allow_internet_access=False`` so the verdict describes the sandbox real
+    runs get (hosted E2B honors the flag; CubeAPI ignores it). Only curl
+    refusals on both probes count as closed; a create failure, a missing curl
+    or any other exit cannot tell, so it is unknown."""
     sandbox_cls, _timeout_exc, command_exit = loaded
     sb = None
     try:
@@ -204,30 +271,15 @@ def _probe_egress(loaded: tuple[Any, Any, Any], template: str) -> tuple[str, str
         kwargs: dict[str, Any] = {
             "template": template,
             "timeout": int(_PROBE_TIMEOUT),
+            "allow_internet_access": False,
         }
         try:
             sb = entry(**kwargs) if callable(entry) else sandbox_cls(**kwargs)
         except Exception as exc:
             return "unknown", f"unknown, sandbox create failed: {type(exc).__name__}: {str(exc)[:120]}"
-        try:
-            proc = _sdk_call(
-                sb.commands.run,
-                "curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://pypi.org",
-                timeout=15.0,
-            )
-        except command_exit as exc:
-            code = getattr(exc, "exit_code", None)
-            if code in _CURL_CLOSED_EXITS:
-                return "closed", f"closed (curl exit {code}: outbound attempt refused)"
-            return "unknown", f"unknown, curl exited {code} (127 means curl is missing in the template)"
-        except Exception as exc:
-            return "unknown", f"unknown, probe failed: {type(exc).__name__}: {str(exc)[:120]}"
-        reachable = str(getattr(proc, "stdout", "")).strip()
-        return "open", (
-            f"OPEN, pypi.org returned HTTP {reachable} "
-            "(allow_internet_access is not enforced by this endpoint; "
-            "deny egress at the deployment level for oracle-bearing tasks)"
-        )
+        host = _curl_probe(sb, _PROBE_HOST_URL, command_exit)
+        ip = _curl_probe(sb, _PROBE_IP_URL, command_exit)
+        return _classify_probes(host, ip)
     finally:
         if sb is not None:
             # diagnostic only, the sandbox timeout bounds the orphan
@@ -336,7 +388,7 @@ def run_doctor(
     if probe and loaded is not None and env["domain"] and env["key"]:
         _probe_check(result)
         if egress:
-            required = os.environ.get(CODE_RUNTIME_ENV, "") == ISOLATED_CODE_RUNTIME
+            required = _runtime_isolated()
             state = _egress_check(result, loaded, env["template"], required=required)
             try:
                 write_egress_cache(runs_dir, state, env["domain"], env["template"])

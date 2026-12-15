@@ -159,8 +159,14 @@ the adapter's `allow_internet_access=False` request is ignored there. The
 harness enforces it: with `ORCHESTRAL_CODE_RUNTIME=isolated`, tasks that carry
 hidden tests (`metadata.tests` or `metadata.test_files`) refuse to start unless
 the last `harness.py doctor` run recorded guest egress as closed for the
-current endpoint and template within the past hour. Open and unknown (sandbox
-create failure, missing `curl`) both refuse.
+current endpoint and template within the past hour. Doctor decides with two
+in-sandbox curl probes, one by hostname and one to a literal IP: closed needs
+the IP probe refused or timed out (exit 7 or 28) and the hostname probe failing
+with exit 6, 7 or 28, since a sandbox without DNS can still reach IP literals.
+Either probe getting an answer is open. Open and unknown (sandbox create
+failure, missing `curl`, any other curl exit) both refuse. The gate covers
+`run`, `grid`, `batch`, `ablate`, `experiment`, `recover` and `revalidate`;
+`--dry-run` (or a recovered dry-run orphan) skips it.
 - **`constraint`** — workers produce candidate text per subtask; the
   orchestrator picks the best (same selection flow as `image`/`video`); the
   chosen text is stored as `artifact.txt` and checked against hard

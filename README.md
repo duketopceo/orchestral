@@ -118,9 +118,12 @@ python harness.py doctor
 ```
 
 `doctor` prints the key's remaining credit and cap (never the key) and boots a
-sandbox to test egress. It caches the egress verdict in the runs directory for
-one hour, and `run`, `grid`, `batch`, `ablate` and `experiment` refuse
-oracle-bearing tasks on the isolated runtime when that verdict is not
+sandbox to test egress with two curl probes, one by hostname and one to a
+literal IP. Egress counts as closed only when the IP probe is refused or times
+out (curl exit 7 or 28) and the hostname probe fails with exit 6, 7 or 28; an
+answer on either probe means open, and anything else is unknown. It caches the
+egress verdict in the runs directory for one hour, and `run`, `grid`, `batch`,
+`ablate`, `experiment`, `recover` and `revalidate` refuse oracle-bearing tasks on the isolated runtime when that verdict is not
 "closed" for the current `E2B_DOMAIN` and template. Re-run `doctor` after an
 hour, or after pointing at a different endpoint.
 
@@ -129,7 +132,7 @@ hour, or after pointing at a different endpoint.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `guest egress  OPEN` | The deployment lets guests reach the internet | Deny egress at the deployment, then re-run doctor |
-| `guest egress  unknown` | The probe could not tell: sandbox create failed, or the template has no `curl` | Fix the create error shown, or add `curl` to the template; unknown counts as a failure |
+| `guest egress  unknown` | The probe could not tell: sandbox create failed, the template has no `curl`, or the two probes disagreed (for example a DNS failure by name while the IP probe got no clean refusal) | Fix the create error shown, or add `curl` to the template; unknown counts as a failure |
 | `OpenRouter key  OPENROUTER_API_KEY unset` | No key in the environment | Export the key |
 | `OpenRouter key  key endpoint answered HTTP 401` | Key rejected or revoked | Use a valid key |
 | `e2b SDK  v2.x ... pin 'e2b<2'` | A default install resolved e2b 2.x | `pip install "e2b<2"` |

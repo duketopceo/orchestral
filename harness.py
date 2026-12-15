@@ -366,12 +366,16 @@ def _oracle_bearing(task: Any) -> bool:
     return bool(meta.get("tests") or meta.get("test_files"))
 
 
-def _check_egress_gate(args: argparse.Namespace, *tasks: Any) -> None:
+def _check_egress_gate(
+    args: argparse.Namespace, *tasks: Any, dry_run: bool = False
+) -> None:
     """Refuse oracle-bearing runs on the isolated runtime unless the last
     `harness.py doctor` proved guest egress closed for this endpoint within the
     hour. The cached verdict avoids booting a sandbox per run; a missing,
-    stale or other-endpoint verdict reads as unknown and refuses."""
-    if getattr(args, "dry_run", False):
+    stale or other-endpoint verdict reads as unknown and refuses. ``dry_run``
+    lets a caller whose work is dry for a reason other than the flag (a
+    recovered dry-run orphan) skip the gate."""
+    if dry_run or getattr(args, "dry_run", False):
         return
     if os.environ.get(CODE_RUNTIME_ENV, "").strip().lower() != ISOLATED_CODE_RUNTIME:
         return
@@ -734,7 +738,7 @@ def cmd_recover(args: argparse.Namespace) -> None:
     task = load_task(task_path)
     orchestrator = replace(_model_from_arg(meta.orchestrator, args.models_dir, known), role="orchestrator")
     worker = _apply_retry_limit(replace(_model_from_arg(meta.worker, args.models_dir, known), role="worker"), args)
-    _check_egress_gate(args, task)
+    _check_egress_gate(args, task, dry_run=bool(meta.dry_run))
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
     cfg = meta.config or {}
     dry_run = bool(meta.dry_run) or bool(getattr(args, "dry_run", False))
@@ -2131,10 +2135,22 @@ def cmd_judge(args: argparse.Namespace) -> None:
 
 def cmd_revalidate(args: argparse.Namespace) -> None:
     """Replay mechanical validators on stored artifacts - repairs the score axis."""
-    from orchestral.revalidate import revalidate_runs
+    from orchestral.revalidate import revalidate_runs, revalidate_tasks
 
+    store = RunStore(args.runs_dir)
+    # revalidation replays oracle suites in the sandbox on stored model
+    # artifacts, so it needs the same proven-closed egress as a live run
+    _check_egress_gate(
+        args,
+        *revalidate_tasks(
+            store,
+            run_group=args.group, task_id=args.task,
+            orchestrator=args.orchestrator, worker=args.worker,
+            limit=args.limit, tasks_dir=Path(args.tasks_dir),
+        ),
+    )
     result = revalidate_runs(
-        RunStore(args.runs_dir),
+        store,
         run_group=args.group, task_id=args.task,
         orchestrator=args.orchestrator, worker=args.worker,
         limit=args.limit, dry_run=args.dry_run,

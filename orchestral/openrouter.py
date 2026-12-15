@@ -228,6 +228,10 @@ class OpenRouterClient:
             "usage": {"include": True},
         }
         if provider_pin:
+            if self.provider != "openrouter":
+                raise ProviderConfigError(
+                    f"provider_pin is OpenRouter routing; this client serves "
+                    f"provider {self.provider!r}, which would ignore it")
             # one exact endpoint, no fallback to another host
             payload["provider"] = {
                 "order": list(provider_pin),

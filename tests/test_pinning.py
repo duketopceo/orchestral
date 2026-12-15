@@ -14,13 +14,15 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx
 
 import harness
-from orchestral.openrouter import OpenRouterClient
+from orchestral.config import ModelConfig, TaskSpec
+from orchestral.openrouter import OpenRouterClient, ProviderConfigError
 from orchestral.pins import PinError, load_pin_csv, parse_pin_overrides
-from orchestral.runner import LabeledProvider
+from orchestral.runner import LabeledProvider, Runner
 from orchestral.storage import RunStore
 
 HEADER = (
@@ -226,6 +228,225 @@ class TestPinFrom(unittest.TestCase):
                     self.assertEqual(
                         cfg["metadata"]["provider_pin"],
                         [f"host-{cfg['slug'].split('/')[1]}/fp8"])
+
+
+class TestRouterNeverPinned(unittest.TestCase):
+    def test_roster_entry_for_a_router_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [
+                _row("openrouter/auto-code", "hostR/fp8"),
+                _row("acme/worker", "hostB/bf16")])
+            args = _args(runs_dir=tmp, pin_from=roster,
+                         orchestrator="openrouter/auto-code")
+            with redirect_stdout(io.StringIO()):
+                harness.cmd_run(args)
+            pins = _pins_by_slug(tmp)
+        self.assertIsNone(pins["openrouter/auto-code"])
+        self.assertEqual(pins["acme/worker"], ["hostB/bf16"])
+
+    def test_explicit_pin_for_a_router_exits_1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [_row("acme/worker", "hostB/bf16")])
+            args = _args(runs_dir=tmp, pin_from=roster,
+                         orchestrator="openrouter/auto-code",
+                         pin=["openrouter/auto-code=hostR/fp8"])
+            err = io.StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                harness.cmd_run(args)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("openrouter/auto-code", err.getvalue())
+            self.assertEqual(RunStore(tmp).list_runs(limit=None), [])
+
+
+class TestNonOpenRouterNeverPinned(unittest.TestCase):
+    def test_client_rejects_pin_on_other_backend(self):
+        client = OpenRouterClient(
+            api_key="k", base_url="http://127.0.0.1:8090/v1",
+            provider="openai-compatible")
+        with self.assertRaises(ProviderConfigError):
+            client.chat(model="m", messages=[], provider_pin=["hostA/fp8"])
+
+    def test_client_unpinned_call_on_other_backend_unchanged(self):
+        bodies = []
+
+        def handler(request):
+            bodies.append(json.loads(request.content))
+            return _ok(request)
+
+        client = OpenRouterClient(
+            api_key="k", base_url="http://127.0.0.1:8090/v1",
+            provider="openai-compatible")
+        client.client = httpx.Client(
+            base_url="http://127.0.0.1:8090/v1",
+            transport=httpx.MockTransport(handler))
+        client.chat(model="m", messages=[])
+        self.assertNotIn("provider", bodies[0])
+
+    def test_pin_from_skips_non_openrouter_worker_without_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [_row("acme/orch", "hostA/fp8")])
+            args = _args(runs_dir=tmp, pin_from=roster,
+                         worker="laya/local-decision")
+            with redirect_stdout(io.StringIO()):
+                harness.cmd_run(args)
+            pins = _pins_by_slug(tmp)
+        self.assertEqual(pins["acme/orch"], ["hostA/fp8"])
+        self.assertIsNone(pins["laya/local-decision"])
+
+    def test_explicit_pin_for_non_openrouter_model_exits_1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [_row("acme/orch", "hostA/fp8")])
+            args = _args(runs_dir=tmp, pin_from=roster,
+                         worker="laya/local-decision",
+                         pin=["laya/local-decision=hostA/fp8"])
+            err = io.StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                harness.cmd_run(args)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("laya/local-decision", err.getvalue())
+            self.assertEqual(RunStore(tmp).list_runs(limit=None), [])
+
+    def test_executor_worker_is_exempt_and_refuses_explicit_pin(self):
+        executor = ModelConfig(
+            slug="acme/agent", name="agent", role="worker",
+            input_price_per_mtok=0.0, output_price_per_mtok=0.0,
+            metadata={"executor": "codex"})
+        orch = ModelConfig(
+            slug="acme/orch", name="o", role="orchestrator",
+            input_price_per_mtok=0.0, output_price_per_mtok=0.0)
+        a = argparse.Namespace(pin_map={"acme/orch": "hostA/fp8"},
+                               pin_from="roster.csv", pin=[])
+        out = harness._pin_models(a, orch, executor)
+        self.assertEqual(out[0].metadata["provider_pin"], ["hostA/fp8"])
+        self.assertNotIn("provider_pin", out[1].metadata)
+        b = argparse.Namespace(
+            pin_map={"acme/orch": "hostA/fp8", "acme/agent": "hostX"},
+            pin_from=None, pin=["acme/agent=hostX"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            harness._pin_models(b, orch, executor)
+
+
+class TestMediaWorkerNeverPinned(unittest.TestCase):
+    """image/video delegation bypasses chat(), so a worker pin cannot be sent."""
+
+    def _image_args(self, tmp, **over):
+        return _args(runs_dir=tmp, task="image-hero-coffee",
+                     worker="google/gemini-2.5-flash-image", **over)
+
+    def test_explicit_worker_pin_exits_1_before_any_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._image_args(
+                tmp, pin=["google/gemini-2.5-flash-image=hostW/fp8"])
+            err = io.StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                harness.cmd_run(args)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("google/gemini-2.5-flash-image", err.getvalue())
+            self.assertEqual(RunStore(tmp).list_runs(limit=None), [])
+
+    def test_pin_from_exempts_worker_and_never_records_its_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [
+                _row("acme/orch", "hostA/fp8"),
+                _row("google/gemini-2.5-flash-image", "hostW/fp8")])
+            args = self._image_args(tmp, pin_from=roster)
+            with redirect_stdout(io.StringIO()):
+                harness.cmd_run(args)
+            pins = _pins_by_slug(tmp)
+        self.assertEqual(pins["acme/orch"], ["hostA/fp8"])
+        self.assertIsNone(pins["google/gemini-2.5-flash-image"])
+
+    def test_pin_from_without_worker_row_does_not_abort(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [_row("acme/orch", "hostA/fp8")])
+            args = self._image_args(tmp, pin_from=roster)
+            with redirect_stdout(io.StringIO()):
+                harness.cmd_run(args)
+            self.assertEqual(len(RunStore(tmp).list_runs(limit=None)), 1)
+
+    def test_batch_with_a_media_task_refuses_worker_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = _args(
+                runs_dir=tmp, worker="google/gemini-2.5-flash-image",
+                batch_dir=None, batch_tasks=["code-fizzbuzz", "image-hero-coffee"],
+                pin=["google/gemini-2.5-flash-image=hostW/fp8"])
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                harness.cmd_batch(args)
+            self.assertEqual(ctx.exception.code, 1)
+
+
+def _pin_client(content: str) -> MagicMock:
+    client = MagicMock()
+    client.supports_provider_pin = True
+    client.supports_labels = True
+    client.chat.return_value = {
+        "content": content,
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        "latency_ms": 1, "id": "m"}
+    return client
+
+
+class TestRunnerDeliversPins(unittest.TestCase):
+    """Non-dry-run: each role's pin reaches its own chat() call; the judge,
+    on a client shared with the worker, gets none."""
+
+    def test_distinct_pins_reach_chat_and_judge_gets_none(self):
+        plan = {"subtasks": [{"id": 0, "description": "hero"}]}
+        orch = _pin_client("")
+        orch.chat.side_effect = [
+            {"content": json.dumps(plan),
+             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+             "latency_ms": 1, "id": "p"},
+            {"content": "<html><head><title>T</title></head><body>ok</body></html>",
+             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+             "latency_ms": 1, "id": "a"},
+        ]
+        shared = _pin_client("<section>hero</section>")
+        shared.chat.side_effect = None
+        shared.chat.return_value = {
+            "content": "<section>hero</section>",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            "latency_ms": 1, "id": "w"}
+
+        def mk(slug, role, pin=None):
+            meta = {"provider_pin": [pin]} if pin else {}
+            return ModelConfig(
+                slug=slug, name=slug, role=role,
+                input_price_per_mtok=0.1, output_price_per_mtok=0.4,
+                metadata=meta)
+
+        judge_reply = json.dumps({"score": 9, "passed": True, "reasoning": "ok"})
+        calls = []
+
+        def worker_or_judge(*args, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("model") == "j/m":
+                return {"content": judge_reply,
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                        "latency_ms": 1, "id": "j"}
+            return shared.chat.return_value
+
+        shared.chat.side_effect = worker_or_judge
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Runner(
+                runs_dir=tmp, store=RunStore(tmp),
+                clients={"orchestrator": orch, "worker": shared, "judge": shared})
+            meta = runner.run(
+                TaskSpec(id="t1", type="html", prompt="build a page"),
+                mk("o/m", "orchestrator", "hostO/fp8"),
+                mk("w/m", "worker", "hostW/bf16"),
+                mk("j/m", "judge"))
+        self.assertEqual(meta.status, "finished")
+        for call in orch.chat.call_args_list:
+            self.assertEqual(call.kwargs.get("provider_pin"), ["hostO/fp8"])
+        worker_calls = [c for c in calls if c.get("model") == "w/m"]
+        judge_calls = [c for c in calls if c.get("model") == "j/m"]
+        self.assertTrue(worker_calls)
+        self.assertTrue(judge_calls)
+        for c in worker_calls:
+            self.assertEqual(c.get("provider_pin"), ["hostW/bf16"])
+        for c in judge_calls:
+            self.assertNotIn("provider_pin", c)
 
 
 if __name__ == "__main__":

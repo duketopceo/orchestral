@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -119,29 +120,79 @@ def _load_pins(args: argparse.Namespace) -> None:
     args.pin_map = pins
 
 
-def _pin_models(args: argparse.Namespace, *models: ModelConfig) -> list[ModelConfig]:
+MEDIA_TASK_TYPES = ("image", "video")
+MEDIA_PIN_REASON = (
+    "image/video delegation does not go through chat(), so a worker pin would not be sent"
+)
+
+
+def _media_worker_blocker(tasks: Iterable[TaskSpec]) -> str | None:
+    """Why a worker pin cannot be enforced for these tasks, or None."""
+    if any(t.type in MEDIA_TASK_TYPES for t in tasks):
+        return MEDIA_PIN_REASON
+    return None
+
+
+def _worker_blocked(*tasks: TaskSpec) -> dict[int, str]:
+    """`blocked` for an (orchestrator, worker) `_pin_models` call."""
+    why = _media_worker_blocker(tasks)
+    return {1: why} if why else {}
+
+
+def _pin_exemption(m: ModelConfig, blocked: str | None) -> str | None:
+    """Why this model instance must stay unpinned, or None when a pin applies.
+    Routers choose their own host; a model that does not route through
+    OpenRouter (including executor workers) has no `provider.order` to set;
+    `blocked` is a caller-supplied reason (worker path cannot send a pin)."""
+    if is_router(m.slug):
+        return "a router picks its own endpoint"
+    provider = provider_key(m)[0]
+    if provider != "openrouter":
+        return f"it does not route through OpenRouter (provider {provider!r})"
+    return blocked
+
+
+def _pin_models(
+    args: argparse.Namespace,
+    *models: ModelConfig,
+    blocked: dict[int, str] | None = None,
+) -> list[ModelConfig]:
     """Set `metadata.provider_pin` on orchestrator/worker models from the
     loaded pin map. With --pin-from, a model with no pin fails the launch
-    before any call, except routers (they run unpinned). The judge never
-    comes through here."""
+    before any call, except exempt models (see `_pin_exemption`): those run
+    unpinned, ignore a roster entry, and exit 1 on an explicit --pin.
+    `blocked` maps a position in `models` to the reason that instance's
+    path cannot send a pin. The judge never comes through here."""
     pins = getattr(args, "pin_map", None)
     if pins is None:
         return list(models)
+    blocked = blocked or {}
+    overrides = parse_pin_overrides(getattr(args, "pin", None) or [])
     out: list[ModelConfig] = []
     missing: list[str] = []
-    for m in models:
+    refused: list[str] = []
+    for i, m in enumerate(models):
+        why = _pin_exemption(m, blocked.get(i))
+        if why:
+            out.append(m)
+            if m.slug in overrides:
+                refused.append(f"{m.slug} ({why})")
+            continue
         pin = pins.get(m.slug)
         if pin:
             out.append(replace(m, metadata={**(m.metadata or {}), "provider_pin": [pin]}))
         else:
             out.append(m)
-            if getattr(args, "pin_from", None) and not is_router(m.slug):
+            if getattr(args, "pin_from", None):
                 missing.append(m.slug)
+    if refused:
+        print(f"--pin: cannot pin: {'; '.join(sorted(set(refused)))}", file=sys.stderr)
+        sys.exit(1)
     if missing:
         names = ", ".join(sorted(set(missing)))
         print(f"--pin-from: no pin for model(s): {names}", file=sys.stderr)
         sys.exit(1)
-    stray = sorted(set(parse_pin_overrides(getattr(args, "pin", None) or [])) - {m.slug for m in models})
+    stray = sorted(set(overrides) - {m.slug for m in models})
     if stray:
         print(f"--pin: model(s) not in this run: {', '.join(stray)}", file=sys.stderr)
         sys.exit(1)
@@ -662,7 +713,8 @@ def cmd_run(args: argparse.Namespace) -> None:
     orchestrator, worker = _pin_models(
         args,
         _model_from_arg(args.orchestrator, args.models_dir, known),
-        _model_from_arg(args.worker, args.models_dir, known))
+        _model_from_arg(args.worker, args.models_dir, known),
+        blocked=_worker_blocked(task))
     orchestrator = replace(orchestrator, role="orchestrator")
     worker = _apply_retry_limit(replace(worker, role="worker"), args)
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
@@ -763,7 +815,8 @@ def cmd_recover(args: argparse.Namespace) -> None:
     orchestrator, worker = _pin_models(
         args,
         _model_from_arg(meta.orchestrator, args.models_dir, known),
-        _model_from_arg(meta.worker, args.models_dir, known))
+        _model_from_arg(meta.worker, args.models_dir, known),
+        blocked=_worker_blocked(task))
     if getattr(args, "pin_map", None) is None:
         # no pin flags: the replacement keeps the orphan's own endpoints
         orchestrator, worker = (
@@ -845,7 +898,10 @@ def cmd_grid(args: argparse.Namespace) -> None:
     if not orchestrators or not workers:
         print("No orchestrator/worker models configured for this task type. Pass --orchestrators and --workers, or add role/modalities fields in models/*.yaml.")
         sys.exit(1)
-    pinned = _pin_models(args, *orchestrators, *workers)
+    media = _media_worker_blocker([task])
+    pinned = _pin_models(
+        args, *orchestrators, *workers,
+        blocked={len(orchestrators) + j: media for j in range(len(workers))} if media else None)
     orchestrators, workers = pinned[:len(orchestrators)], pinned[len(orchestrators):]
     _check_provider_envs(args, *orchestrators, *workers, judge, *extra_judges)
     results: list[dict[str, Any]] = []
@@ -944,7 +1000,8 @@ def cmd_batch(args: argparse.Namespace) -> None:
     orchestrator, worker = _pin_models(
         args,
         _model_from_arg(args.orchestrator, args.models_dir, known),
-        _model_from_arg(args.worker, args.models_dir, known))
+        _model_from_arg(args.worker, args.models_dir, known),
+        blocked=_worker_blocked(*[load_task(p) for p in paths]))
     orchestrator = replace(orchestrator, role="orchestrator")
     worker = _apply_retry_limit(replace(worker, role="worker"), args)
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
@@ -1036,9 +1093,14 @@ def cmd_experiment(args: argparse.Namespace) -> None:
     store, known, judge, extra_judges = _run_preamble(args)
     models: dict[str, ModelConfig] = {}
     slugs = list(dict.fromkeys(matrix.orchestrators + matrix.workers))
+    media = _media_worker_blocker(tasks.values())
+    exp_blocked = (
+        {i: media for i, s in enumerate(slugs) if s in matrix.workers} if media else None)
     for slug, model in zip(
             slugs,
-            _pin_models(args, *[resolve_model(s, args.models_dir, known) for s in slugs]),
+            _pin_models(
+                args, *[resolve_model(s, args.models_dir, known) for s in slugs],
+                blocked=exp_blocked),
             strict=True):
         models[slug] = model
     _check_provider_envs(
@@ -1240,7 +1302,8 @@ def cmd_ablate(args: argparse.Namespace) -> None:
     orchestrator, base_worker = _pin_models(
         args,
         _model_from_arg(args.orchestrator, args.models_dir, known),
-        _model_from_arg(args.worker, args.models_dir, known))
+        _model_from_arg(args.worker, args.models_dir, known),
+        blocked=_worker_blocked(task))
     orchestrator = replace(orchestrator, role="orchestrator")
     _check_provider_envs(args, orchestrator, base_worker, judge, *extra_judges)
 

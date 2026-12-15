@@ -125,6 +125,16 @@ def _cost_per_pass(rs: list[RunMeta], cost_basis: str) -> float | None:
     return cost / passed if passed and cost > 0 else None
 
 
+def output_tokens_per_pass(evidence: list[RunMeta]) -> float | None:
+    """Output tokens over verdicted evidence runs, per full pass; None when
+    nothing passed. Infra, blocked and inconclusive runs are not evidence, so
+    they leave both the tokens and the pass count."""
+    passed = sum(1 for r in evidence if r.passes)
+    if not passed:
+        return None
+    return sum(r.total_output_tokens for r in evidence) / passed
+
+
 def is_evidence(r: RunMeta) -> bool:
     """Runs a pass rate may count: real (not dry), finished, and the run
     reached a pass/fail verdict (`passes is not None`). Dry-runs and
@@ -256,6 +266,7 @@ class PairingAggregate:
     duration_p90_ms: float = 0.0
     failure_rate: float | None = None
     cost_per_pass: float | None = None
+    output_tokens_per_pass: float | None = None
     score_mean_ci: tuple[float, float] | None = None
     cost_per_pass_ci: tuple[float, float] | None = None
     failures: dict[str, int] = field(default_factory=dict)
@@ -425,6 +436,7 @@ def pairing_leaderboard(
                 if worker in unmetered or not passed or cost_total <= 0
                 else cost_total / passed
             ),
+            output_tokens_per_pass=output_tokens_per_pass(evidence),
             score_mean_ci=(
                 bootstrap_ci(
                     finished, _scored_mean,

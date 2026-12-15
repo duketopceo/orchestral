@@ -189,6 +189,20 @@ class TestPinFrom(unittest.TestCase):
         self.assertEqual(pins["acme/worker"], ["hostC/fp8"])
         self.assertEqual(pins["acme/orch"], ["hostA/fp8"])
 
+    def test_override_for_a_model_not_in_the_run_exits_naming_it(self):
+        # a typo in a provider-study --pin would otherwise run the roster host
+        # and file the result under the study host's group
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [_row("acme/orch", "hostA/fp8"),
+                                         _row("acme/worker", "hostB/bf16")])
+            args = _args(runs_dir=tmp, pin_from=roster, pin=["acme/wroker=hostC/fp8"])
+            err = io.StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                harness.cmd_run(args)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("acme/wroker", err.getvalue())
+            self.assertEqual(RunStore(tmp).list_runs(limit=None), [])
+
     def test_judge_needs_no_pin(self):
         # a judge left on resolves ad hoc with no roster row and no error
         pins = self._run(harness.cmd_run, no_judge=False, judge="acme/judge")

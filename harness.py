@@ -141,6 +141,10 @@ def _pin_models(args: argparse.Namespace, *models: ModelConfig) -> list[ModelCon
         names = ", ".join(sorted(set(missing)))
         print(f"--pin-from: no pin for model(s): {names}", file=sys.stderr)
         sys.exit(1)
+    stray = sorted(set(parse_pin_overrides(getattr(args, "pin", None) or [])) - {m.slug for m in models})
+    if stray:
+        print(f"--pin: model(s) not in this run: {', '.join(stray)}", file=sys.stderr)
+        sys.exit(1)
     return out
 
 

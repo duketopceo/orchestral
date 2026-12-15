@@ -367,15 +367,17 @@ def _oracle_bearing(task: Any) -> bool:
 
 
 def _check_egress_gate(
-    args: argparse.Namespace, *tasks: Any, dry_run: bool = False
+    args: argparse.Namespace, *tasks: Any, dry_run: bool = False,
+    honor_dry_run_flag: bool = True,
 ) -> None:
     """Refuse oracle-bearing runs on the isolated runtime unless the last
     `harness.py doctor` proved guest egress closed for this endpoint within the
     hour. The cached verdict avoids booting a sandbox per run; a missing,
     stale or other-endpoint verdict reads as unknown and refuses. ``dry_run``
     lets a caller whose work is dry for a reason other than the flag (a
-    recovered dry-run orphan) skip the gate."""
-    if dry_run or getattr(args, "dry_run", False):
+    recovered dry-run orphan) skip the gate. A caller whose --dry-run still
+    executes oracle suites (revalidate) passes ``honor_dry_run_flag=False``."""
+    if dry_run or (honor_dry_run_flag and getattr(args, "dry_run", False)):
         return
     if os.environ.get(CODE_RUNTIME_ENV, "").strip().lower() != ISOLATED_CODE_RUNTIME:
         return
@@ -2148,6 +2150,7 @@ def cmd_revalidate(args: argparse.Namespace) -> None:
             orchestrator=args.orchestrator, worker=args.worker,
             limit=args.limit, tasks_dir=Path(args.tasks_dir),
         ),
+        honor_dry_run_flag=False,
     )
     result = revalidate_runs(
         store,

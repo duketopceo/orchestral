@@ -666,7 +666,7 @@ class TestGateRefusesEveryRunCommand(_GateHarness):
         self.assertEqual(code, 1)
         self.assertIn("egress", err)
 
-    def test_revalidate_dry_run_skips_the_gate(self) -> None:
+    def test_revalidate_dry_run_is_still_gated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             write_egress_cache(tmp, "open", "cube.app", "tpl")
             meta = types.SimpleNamespace(run_id="r1", status="finished", task_id=_ORACLE)
@@ -676,9 +676,11 @@ class TestGateRefusesEveryRunCommand(_GateHarness):
                 patch.object(RunStore, "list_runs", return_value=[meta]),
                 patch("orchestral.revalidate.revalidate_runs") as revalidate,
             ):
-                _runner, _code, err = self._call(["revalidate", "--dry-run", "--json"], tmp)
-        self.assertNotIn("egress", err)
-        revalidate.assert_called_once()
+                _runner, code, err = self._call(["revalidate", "--dry-run", "--json"], tmp)
+        # --dry-run only skips writes; the oracle suites still run in the sandbox
+        self.assertEqual(code, 1)
+        self.assertIn("egress", err)
+        revalidate.assert_not_called()
 
     def test_revalidate_non_oracle_runs_are_not_blocked(self) -> None:
         from orchestral.storage import RunStore

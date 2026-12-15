@@ -166,7 +166,8 @@ with exit 6, 7 or 28, since a sandbox without DNS can still reach IP literals.
 Either probe getting an answer is open. Open and unknown (sandbox create
 failure, missing `curl`, any other curl exit) both refuse. The gate covers
 `run`, `grid`, `batch`, `ablate`, `experiment`, `recover` and `revalidate`;
-`--dry-run` (or a recovered dry-run orphan) skips it.
+`--dry-run` (or a recovered dry-run orphan) skips it, except on `revalidate`,
+whose dry run still replays the hidden suites in the sandbox.
 - **`constraint`** — workers produce candidate text per subtask; the
   orchestrator picks the best (same selection flow as `image`/`video`); the
   chosen text is stored as `artifact.txt` and checked against hard

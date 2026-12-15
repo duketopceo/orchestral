@@ -71,6 +71,56 @@ def _replay(runner: Runner, task: TaskSpec, artifact: Any, kind: str) -> tuple[b
     return runner._validate(task, artifact)
 
 
+def _select_metas(
+    store: Any,
+    *,
+    run_group: str | None,
+    task_id: str | None,
+    orchestrator: str | None,
+    worker: str | None,
+    limit: int | None,
+) -> list[Any]:
+    """The finished runs a revalidation pass would replay."""
+    metas = [
+        m for m in store.list_runs(
+            orchestrator=orchestrator, worker=worker,
+            task_id=task_id, run_group=run_group,
+        )
+        if m.status == "finished"
+    ]
+    return metas[:limit] if limit is not None else metas
+
+
+def revalidate_tasks(
+    store: Any,
+    *,
+    run_group: str | None = None,
+    task_id: str | None = None,
+    orchestrator: str | None = None,
+    worker: str | None = None,
+    limit: int | None = None,
+    tasks_dir: Path | str = "tasks",
+) -> list[TaskSpec]:
+    """Specs of the runs a pass with these filters would replay, so a caller
+    can gate on them (e.g. oracle-bearing tasks) before any validator runs.
+    Specs that cannot be found or parsed are left out; the pass itself reports
+    those runs as skipped."""
+    specs: dict[str, TaskSpec] = {}
+    for meta in _select_metas(
+        store, run_group=run_group, task_id=task_id,
+        orchestrator=orchestrator, worker=worker, limit=limit,
+    ):
+        if meta.task_id in specs:
+            continue
+        try:
+            path = find_task(meta.task_id, tasks_dir)
+            if path is not None:
+                specs[meta.task_id] = load_task(path)
+        except Exception:
+            continue
+    return list(specs.values())
+
+
 def revalidate_runs(
     store: Any,
     *,
@@ -88,15 +138,10 @@ def revalidate_runs(
     replayed verdict differs from the stored one; stamps
     ``report["revalidated"]`` with the old values for auditability.
     """
-    metas = [
-        m for m in store.list_runs(
-            orchestrator=orchestrator, worker=worker,
-            task_id=task_id, run_group=run_group,
-        )
-        if m.status == "finished"
-    ]
-    if limit is not None:
-        metas = metas[:limit]
+    metas = _select_metas(
+        store, run_group=run_group, task_id=task_id,
+        orchestrator=orchestrator, worker=worker, limit=limit,
+    )
     runner = Runner(dry_run=False, store=store)
     spec_cache: dict[str, TaskSpec] = {}
 

@@ -85,13 +85,66 @@ orchestral dashboard               # reports/dashboard.html
 
 `python harness.py ...` works identically if you prefer not to install.
 
+## Setup for oracle-bearing (v4-wide) runs
+
+Tasks that grade hidden tests run them in a disposable sandbox. Do this once
+per machine, and `harness.py doctor` should end with "all required checks
+passed" before any paid run.
+
+**Prerequisites**
+
+- A self-hosted CubeSandbox you control, with wildcard DNS for its domain, a
+  locally trusted CA, and a sandbox template (see
+  [Self-hosted CubeSandbox endpoints](#self-hosted-cubesandbox-endpoints)).
+- Guest egress denied at the deployment (the CubeEgress deny or a host
+  firewall rule). The sandbox ignores the SDK's `allow_internet_access=False`
+  request, so only the deployment can close it. v4-wide tasks install from a
+  bundled wheelhouse and need no network.
+- An OpenRouter key whose data-policy settings allow the hosts the pinned
+  providers run on, set as `OPENROUTER_API_KEY`.
+
+**Steps**
+
+```bash
+git clone https://github.com/duketopceo/orchestral && cd orchestral
+scripts/bootstrap-venv.sh .venv-orch          # venv matching the CI gate
+. .venv-orch/bin/activate
+pip install -e ".[e2b]" "e2b<2"               # CubeAPI serves only the v1 surface
+python harness.py fixtures fetch              # pinned repo fixtures for v3/v4 tasks
+cp scripts/cube-env.example.sh scripts/cube-env.sh   # fill in real values
+. scripts/cube-env.sh
+export OPENROUTER_API_KEY=sk-or-...
+python harness.py doctor
+```
+
+`doctor` prints the key's remaining credit and cap (never the key) and boots a
+sandbox to test egress with two curl probes, one by hostname and one to a
+literal IP. Egress counts as closed only when the IP probe is refused or times
+out (curl exit 7 or 28) and the hostname probe fails with exit 6, 7 or 28; an
+answer on either probe means open, and anything else is unknown. It caches the
+egress verdict in the runs directory for one hour, and `run`, `grid`, `batch`,
+`ablate`, `experiment`, `recover` and `revalidate` refuse oracle-bearing tasks on the isolated runtime when that verdict is not
+"closed" for the current `E2B_DOMAIN` and template. Re-run `doctor` after an
+hour, or after pointing at a different endpoint.
+
+**If doctor fails**
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `guest egress  OPEN` | The deployment lets guests reach the internet | Deny egress at the deployment, then re-run doctor |
+| `guest egress  unknown` | The probe could not tell: sandbox create failed, the template has no `curl`, or the two probes disagreed (for example a DNS failure by name while the IP probe got no clean refusal) | Fix the create error shown, or add `curl` to the template; unknown counts as a failure |
+| `OpenRouter key  OPENROUTER_API_KEY unset` | No key in the environment | Export the key |
+| `OpenRouter key  key endpoint answered HTTP 401` | Key rejected or revoked | Use a valid key |
+| `e2b SDK  v2.x ... pin 'e2b<2'` | A default install resolved e2b 2.x | `pip install "e2b<2"` |
+| `SSL_CERT_FILE  unset` | Self-hosted domain with a local CA | Point it at a bundle with system CAs plus the local CA |
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `init` | Create the runs directory and SQLite index |
 | `validate` | Parse all task/model specs and check per-type metadata contracts (exit 1 on problems) |
-| `doctor` | Preflight the isolated code runtime: env contract, SDK surface, `api.<domain>` DNS/TLS, and a real sandbox create/exec/destroy probe |
+| `doctor` | Preflight the isolated code runtime: env contract, SDK surface, `api.<domain>` DNS/TLS, a real sandbox create/exec/destroy probe, a required guest-egress check, and an OpenRouter key check |
 | `run` | One orchestrator × worker pairing on one task |
 | `grid` | Every orchestrator × worker pairing on one task (`--orchestrators`, `--workers`, `--jobs`) |
 | `batch` | One pairing across many tasks (`--batch-dir` or `--batch-tasks`, `--jobs`) |
@@ -199,8 +252,9 @@ handle can leave the sandbox until its configured timeout reaps it.
   prefer a narrowly-scoped CA.
 - **Egress:** `allow_internet_access=False` is honored by hosted E2B but
   ignored by CubeAPI (verified: a guest reached pypi.org). On self-hosted
-  installs egress denial must come from CubeEgress or the host firewall ,
-  treat oracle-bearing tasks as needing that proven before running them.
+  installs egress denial must come from CubeEgress or the host firewall.
+  `harness.py doctor` proves it (a required check) and the harness refuses
+  oracle-bearing tasks until it has.
 
 `--replicates N` runs each cell N times under one `run_group` (auto-named when
 `--group` is absent); replicate `i` records seed `S+i-1`. `report --groups`

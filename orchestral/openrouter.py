@@ -82,6 +82,7 @@ class OpenRouterClient:
     """
 
     supports_labels = True  # callers may pass labels= to chat()
+    supports_provider_pin = True  # callers may pass provider_pin= to chat()
 
     def __init__(
         self,
@@ -214,9 +215,10 @@ class OpenRouterClient:
         max_tokens: int = 4096,
         temperature: float = 0.4,
         labels: dict[str, Any] | None = None,
+        provider_pin: list[str] | None = None,
     ) -> dict[str, Any]:
         start = time.time()
-        response = self._post_with_retry("/chat/completions", {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
@@ -224,7 +226,15 @@ class OpenRouterClient:
             # ask OpenRouter to report usage.cost so runs can compare the
             # provider-reported charge against configured pricing (drift check)
             "usage": {"include": True},
-        }, labels=labels)
+        }
+        if provider_pin:
+            # one exact endpoint, no fallback to another host
+            payload["provider"] = {
+                "order": list(provider_pin),
+                "allow_fallbacks": False,
+                "require_parameters": True,
+            }
+        response = self._post_with_retry("/chat/completions", payload, labels=labels)
 
         data = response.json()
         choices = data.get("choices")

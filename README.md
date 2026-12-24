@@ -26,8 +26,9 @@ Licensed under [AGPL-3.0](LICENSE).
 | Before [#211](https://github.com/duketopceo/orchestral/pull/211) | 11/16 (69%) | 4 `api-order-lookup` runs returned a top-level JSON list plan; 1 other |
 | After #211 (`planner-fix-2026-11-10`) | **14/16 (88%)** | 2 `constraint-product-blurb` validation misses |
 
-The after group cost $0.0162 in total on OpenRouter, or $0.0012 per pass. The
-two groups are separate random draws and were not provider-pinned
+The after group cost $0.0162 in total on OpenRouter, or $0.0012 per pass. Its 4
+`api-order-lookup` passes came from the orchestrator alone, with no worker call.
+The two groups are separate random draws and were not provider-pinned
 ([#179](https://github.com/duketopceo/orchestral/issues/179)), so the gap is not
 a controlled estimate of the fix alone.
 [Measurement record](https://github.com/duketopceo/portfolio-hub/blob/main/docs/measurements/2026-11-10-positioning-proof.md).
@@ -89,8 +90,8 @@ Other providers work via `metadata` on the model config, see
 
 ## Quickstart
 
-Repeat the result above. With `OPENROUTER_API_KEY` set, this makes 16 paid runs,
-about $0.02 in total:
+Repeat the result above. With Python 3.11+ and `OPENROUTER_API_KEY` set, this
+makes 16 paid runs, about $0.02 in total:
 
 ```bash
 git clone https://github.com/duketopceo/orchestral && cd orchestral &&

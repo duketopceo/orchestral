@@ -476,7 +476,7 @@ export function extractBroadcastSpans(payload, receivedAt = new Date().toISOStri
       provider: toNullableString(attrs["openrouter.provider_name"] ?? attrs["gen_ai.system"] ?? attrs["provider"]),
       input_tokens: toNullableNumber(attrs["gen_ai.usage.input_tokens"] ?? attrs["gen_ai.usage.prompt_tokens"]),
       output_tokens: toNullableNumber(attrs["gen_ai.usage.output_tokens"] ?? attrs["gen_ai.usage.completion_tokens"]),
-      cost_usd: toNullableNumber(attrs["gen_ai.usage.cost"] ?? attrs["openrouter.cost_usd"] ?? attrs["cost_usd"]),
+      cost_usd: toNullableNumber(attrs["gen_ai.usage.total_cost"] ?? attrs["gen_ai.usage.cost"] ?? attrs["openrouter.cost_usd"] ?? attrs["cost_usd"]),
       latency_ms: latencyMs,
       status_code: toNullableNumber(span.status?.code ?? attrs["http.response.status_code"] ?? span.status_code),
       received_at: receivedAt,

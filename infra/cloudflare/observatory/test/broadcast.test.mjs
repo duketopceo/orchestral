@@ -53,7 +53,7 @@ function makeOtlpPayload() {
                   { key: "openrouter.provider_name", value: { stringValue: "DeepSeek" } },
                   { key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
                   { key: "gen_ai.usage.output_tokens", value: { intValue: "30" } },
-                  { key: "gen_ai.usage.cost", value: { doubleValue: 0.0042 } },
+                  { key: "gen_ai.usage.total_cost", value: { doubleValue: 0.0042 } },
                   { key: "trace.metadata.run_id", value: { stringValue: "run-42" } },
                   { key: "trace.metadata.task", value: { stringValue: "v3-mi-runs-of" } },
                   { key: "trace.metadata.role", value: { stringValue: "orchestrator" } },

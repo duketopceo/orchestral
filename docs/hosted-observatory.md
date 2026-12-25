@@ -187,18 +187,24 @@ Worker:
    (`broadcast/YYYY-MM-DD/<uuid>.json`) and upserts them into D1
    `openrouter_broadcast_spans`. Prompt and completion text is never stored.
 4. Reconcile provider-reported spend against harness `calls`. Each side is
-   summed before the join, so rows are not multiplied:
+   summed before the join, so rows are not multiplied. OpenRouter repeats a
+   generation's cost on its other spans, so each generation is read once:
    ```sql
    WITH c AS (
      SELECT run_id, SUM(cost_usd) AS cost FROM calls GROUP BY run_id
    ), b AS (
-     SELECT run_id, SUM(cost_usd) AS cost, COUNT(*) AS spans
-     FROM openrouter_broadcast_spans GROUP BY run_id
+     SELECT run_id, SUM(cost) AS cost, COUNT(*) AS generations
+     FROM (
+       SELECT run_id, generation_id, MAX(cost_usd) AS cost
+       FROM openrouter_broadcast_spans
+       WHERE generation_id IS NOT NULL
+       GROUP BY run_id, generation_id
+     ) GROUP BY run_id
    )
    SELECT c.run_id,
      ROUND(c.cost, 6) AS harness_cost_usd,
      ROUND(b.cost, 6) AS broadcast_cost_usd,
-     COALESCE(b.spans, 0) AS broadcast_spans
+     COALESCE(b.generations, 0) AS broadcast_generations
    FROM c LEFT JOIN b ON b.run_id = c.run_id
    WHERE ABS(COALESCE(b.cost, 0) - COALESCE(c.cost, 0)) > 0.001;
    ```

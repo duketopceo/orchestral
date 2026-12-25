@@ -1659,11 +1659,14 @@ def auto_group_label(group: str) -> str:
 
 
 def groups_payload(
-    store: RunStore, groups_file: Path | str | None = None
+    store: RunStore, groups_file: Path | str | None = None,
+    metas: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """One summary row per run_group — the unit comparisons happen on."""
+    """One summary row per run_group — the unit comparisons happen on.
+
+    ``metas`` summarizes just those runs instead of the whole store."""
     groups: dict[str, dict[str, Any]] = {}
-    for r in store.list_runs(limit=None):
+    for r in store.list_runs(limit=None) if metas is None else metas:
         g = groups.setdefault(r.run_group or "(ungrouped)", {
             "group": r.run_group or "(ungrouped)",
             "runs": 0, "finished": 0, "evidence": 0, "passed": 0, "cost_usd": 0.0,
@@ -3020,10 +3023,10 @@ def card_payload(
             tasks_meta=_task_meta(store, tasks_dir),
         )
     if kind == "group":
-        g = next((x for x in groups_payload(store, groups_file) if x["group"] == target), None)
+        metas, required = _suite_scope(_runs_for_group(store, target), target, groups_file)
+        g = next((x for x in groups_payload(store, groups_file, metas) if x["group"] == target), None)
         if g is None:
             return None
-        metas, required = _suite_scope(_runs_for_group(store, target), target, groups_file)
         cells = aggregate(metas)
         pairings = sorted({(c.orchestrator, c.worker) for c in cells})
         tmeta = _task_meta(store, tasks_dir)

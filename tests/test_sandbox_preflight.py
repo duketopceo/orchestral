@@ -38,7 +38,7 @@ if mode == "write":
         "argv": args,
     }))
     usage = {"input": 100, "output": 30, "cacheRead": 20, "cacheWrite": 0,
-             "totalTokens": 150, "cost": {"total": 0.0125}}
+             "totalTokens": 150, "cost": {"total": 0.0009734574}}
     print(json.dumps({"type": "message_update", "usage": usage}))
     print(json.dumps({"type": "message_end", "message": {
         "role": "toolResult", "content": '{"tokens": 999999}'}}))
@@ -217,7 +217,7 @@ class PiAdapterParityTests(unittest.TestCase):
             )
         self.assertEqual(res.changed_paths, ["sol.py"])
         self.assertIn("answer = 42", res.files["sol.py"])
-        self.assertEqual(res.usage, {"input_tokens": 120, "output_tokens": 30, "usd": 0.0125})
+        self.assertEqual(res.usage, {"input_tokens": 120, "output_tokens": 30, "usd": 0.0009734574})
         self.assertNotIn("dedicated-agent-key", res.transcript_text)
         self.assertNotIn("harness-key-must-never-leak", res.transcript_text)
         self.assertGreater(res.redactions, 0)

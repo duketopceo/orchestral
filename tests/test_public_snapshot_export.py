@@ -138,6 +138,8 @@ class PublicSnapshotExportTests(unittest.TestCase):
                 self.assertEqual(card["lens"]["selected_target"], "orch/pro|worker/ten", kind)
                 self.assertNotIn("worker/nine", card["lens"]["reason"], kind)
                 self.assertNotIn("worker/nine", card["story"]["claim"], kind)
+                if kind == "group":
+                    self.assertEqual((card["runs"], card["passed"], card["tasks"]), (19, 14, 10))
             ctx = thread_context(store, "group", V2_CORE_SUITE, groups_file="groups.yaml")
             self.assertEqual(ctx["top"]["worker"], "worker/ten")
 

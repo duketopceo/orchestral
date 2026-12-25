@@ -2010,7 +2010,10 @@ def cmd_export(args: argparse.Namespace) -> None:
         print("error: --format md/jsonl require --run; plain exports are CSV only", file=sys.stderr)
         sys.exit(2)
     elif args.leaderboard:
-        rows = pairing_leaderboard(store.list_runs(limit=None), min_samples=args.min_samples,
+        groups_file = Path(args.tasks_dir).parent / "groups.yaml"
+        required = load_group_tasks(groups_file).get(args.group) if args.group else None
+        rows = pairing_leaderboard(store.list_runs(run_group=args.group, limit=None),
+                                   min_samples=args.min_samples, required_tasks=required,
                                    cost_basis="rate_card")  # exports keep the rate-card basis
         content = leaderboard_csv(rows)
     else:
@@ -3049,7 +3052,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_global_dir_flag(export, "--runs-dir", "Root directory for run data")
     _add_global_dir_flag(export, "--tasks-dir", "Directory containing task specs")
     export.add_argument("--format", choices=["csv", "md", "jsonl", "inspect", "public-snapshot"], default="csv", help="Export format")
-    export.add_argument("--group", default=None, help="Run group for public-snapshot export (default: v2-core-10)")
+    export.add_argument("--group", default=None, help="Run group for --leaderboard or public-snapshot (public-snapshot default: v2-core-10)")
     export.add_argument("--run", default=None, help="Export a single run id (md audit, jsonl events, or inspect log)")
     export.add_argument("--leaderboard", action="store_true", help="Export pairing leaderboard as CSV")
     export.add_argument("--min-samples", type=int, default=MIN_LEADERBOARD_SAMPLES, help="Leaderboard low-evidence floor")

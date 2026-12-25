@@ -1034,6 +1034,9 @@ def run_attempt(
         # transcript is never the one artifact published unscrubbed
         transcript_text, transcript_redactions = redact_secrets(
             raw_transcript.decode("utf-8", errors="replace"), declared)
+        # before scrub_text: a long cost decimal looks like a phone number to
+        # it, and a mangled line would silently drop that call's spend
+        usage = adapter.parse_usage(transcript_text)
         transcript_text = scrub_text(transcript_text)
         # fingerprint what is actually written to evidence, not the raw input
         transcript_sha = hashlib.sha256(transcript_text.encode()).hexdigest()
@@ -1112,7 +1115,7 @@ def run_attempt(
             ],
             files=files,
             exit_code=exit_code,
-            usage=adapter.parse_usage(transcript_text),
+            usage=usage,
             transcript_path=(
                 (evidence_dir / "transcript.log") if evidence_dir
                 else (transcript_path if keep_workspace else None)

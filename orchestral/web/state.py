@@ -44,6 +44,7 @@ from orchestral.format import (
     fmt_percent,
     fmt_range_pct,
     fmt_score,
+    fmt_tokens,
     is_low_n_best,
     is_low_n_cell,
 )
@@ -58,6 +59,7 @@ from orchestral.stats import (
     horizon_fit,
     is_evidence,
     mean,
+    output_tokens_per_pass,
     pairing_leaderboard,
     wilson_interval,
 )
@@ -1278,6 +1280,22 @@ def timeline_payload(run_dir: Path) -> list[dict[str, Any]]:
     return ordered
 
 
+def _artifact_dir_members(run_dir: Path) -> list[tuple[str, int]]:
+    """Files of a scrubbed run's `artifact/` dir as (posix path, bytes).
+
+    The scrubber publishes an `artifact.zip` as text files under `artifact/`
+    (see `privacy._expand_artifact_zip`). Symlinks are skipped and the walk stays
+    inside the directory."""
+    root = Path(run_dir) / "artifact"
+    if not root.is_dir() or root.is_symlink():
+        return []
+    out: list[tuple[str, int]] = []
+    for f in sorted(root.rglob("*")):
+        if f.is_file() and not f.is_symlink():
+            out.append((f.relative_to(root).as_posix(), f.stat().st_size))
+    return out
+
+
 def artifact_info(run_dir: Path) -> dict[str, Any] | None:
     """Metadata for the stored artifact — the SPA decides how to preview it.
 
@@ -1293,7 +1311,14 @@ def artifact_info(run_dir: Path) -> dict[str, Any] | None:
     run_dir = Path(run_dir)
     artifacts = sorted(run_dir.glob("artifact.*"))
     if not artifacts:
-        return None
+        dir_members = _artifact_dir_members(run_dir)
+        if not dir_members:
+            return None
+        return {
+            "name": "artifact", "ext": "dir",
+            "bytes": sum(size for _, size in dir_members),
+            "members": [{"name": name, "bytes": size} for name, size in dir_members],
+        }
     p = artifacts[0]
     ext = p.suffix.lstrip(".").lower()
     info: dict[str, Any] = {"name": p.name, "ext": ext, "bytes": p.stat().st_size}
@@ -1911,6 +1936,7 @@ def pairings_payload(
         d = r.to_dict()
         d.update({
             "target": f"{r.orchestrator}|{r.worker}",
+            "output_tokens_per_pass": r.output_tokens_per_pass,
             "pass_ci": _wilson(r.passed, r.finished),
             "bt": bt.get(f"{r.orchestrator}|{r.worker}"),
             "top_failure": top_failure,
@@ -2189,7 +2215,16 @@ def _artifact_reference(run_dir: Path, run_id: str) -> dict[str, Any] | None:
     """Reference-only artifact metadata; bytes are loaded by the evidence endpoint."""
     artifacts = sorted(run_dir.glob("artifact.*"))
     if not artifacts:
-        return None
+        dir_members = _artifact_dir_members(run_dir)
+        member = _preferred_artifact_member([n for n, _ in dir_members])
+        if not member:
+            return None
+        ext = Path(member).suffix.lstrip(".").lower()
+        base = f"/api/run/{quote(run_id, safe='')}/artifact/"
+        return {
+            "name": member, "ext": ext, "kind": _media_kind(ext), "media_type": "archive",
+            "bytes": dict(dir_members)[member], "url": base + quote(member, safe=""),
+        }
     artifact = artifacts[0]
     if artifact.suffix.lower() == ".zip":
         try:
@@ -2634,7 +2669,7 @@ def card_alt_text(payload: dict[str, Any]) -> str:
         judged = int(payload.get("judged") or 0)
         parts.append(f"Judge approved {payload.get('judge_approved', 0)} of {judged} reviewed runs."
                      if judged else "No judge verdicts.")
-    parts.append(f"Metered spend {fmt_money(float(payload.get('cost_usd') or 0))}.")
+    parts.append(f"Billed spend {fmt_money(float(payload.get('cost_usd') or 0))}.")
     caveats = [c for c in story.get("caveats") or [] if not c.startswith("Proof is one")]
     if caveats:
         parts.append(f"Caveat: {caveats[0]}")
@@ -2733,6 +2768,23 @@ def _attach_story(
     return payload
 
 
+# same wording as basisNote() in ui/js/util.js
+_BASIS_NOTE = {
+    "billed": "Billed by the provider",
+    "mixed": "Part billed, part calibrated from the rate card",
+    "calibrated": "Calibrated from the rate card",
+}
+
+
+def _cell_cost_basis(metas: list[Any]) -> str | None:
+    """'billed' when every run was provider-priced, 'calibrated' when none
+    was, else 'mixed'. A run with no billed calls counts as calibrated."""
+    if not metas:
+        return None
+    bases = {getattr(m, "cost_basis", None) or "calibrated" for m in metas}
+    return bases.pop() if len(bases) == 1 else "mixed"
+
+
 def _story_metrics(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if payload.get("kind") == "run":
         verdict = "PASS" if payload.get("passes") else "FAIL" if payload.get("passes") is False else NULL_GLYPH
@@ -2746,6 +2798,7 @@ def _story_metrics(payload: dict[str, Any]) -> list[dict[str, Any]]:
             {"id": "judge", "label": "Judge", "value": judge_value, "detail": payload.get("judge_state") or "Not judged", "tone": "judge"},
             {"id": "cost", "label": "Cost", "value": fmt_money(float(payload.get('cost_usd') or 0)), "detail": fmt_duration_ms(payload.get('latency_ms') or 0), "tone": "cost"},
         ]
+    tpp = payload.get("output_tokens_per_pass")
     judged = int(payload.get("judged") or 0)
     judge_value = f"{payload.get('judge_approved', 0)}/{judged}" if judged else NULL_GLYPH
     members_total = payload.get("members_total")
@@ -2781,9 +2834,10 @@ def _story_metrics(payload: dict[str, Any]) -> list[dict[str, Any]]:
         },
         {
             "id": "cost",
-            "label": "Metered spend",
+            "label": "Billed spend",
             "value": fmt_money(float(payload.get('cost_usd') or 0)),
-            "detail": "observed provider cost",
+            "detail": _BASIS_NOTE.get(str(payload.get("cost_basis")), "Spend") + (
+                f" · {fmt_tokens(tpp)} output tokens per pass" if tpp is not None else ""),
             "tone": "cost",
         },
     ]
@@ -2906,7 +2960,9 @@ def card_payload(
             "judge_pass_rate": judge_passed_n / judged_n if judged_n else None,
             "judge_score_mean": round(sum(judged_scores) / len(judged_scores), 3) if judged_scores else None,
             "cost_usd": round(sum(costs), 4),
+            "cost_basis": _cell_cost_basis(finished),
             "cost_median": round(statistics.median(costs), 4) if costs else None,
+            "output_tokens_per_pass": output_tokens_per_pass(evidence),
             "members_total": members_total or None,
             "members_passed": members_passed if members_total else None,
             "members_orchestrator_miss": members_orch_miss if members_total else None,

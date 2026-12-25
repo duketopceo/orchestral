@@ -96,6 +96,24 @@ class _Server(unittest.TestCase):
                 return e.code, json.loads(e.read().decode())
 
 
+class TestScrubbedArtifactRoute(_Server):
+    def test_expanded_member_is_served_and_escapes_are_not(self):
+        meta = self.obs.store.list_runs(limit=None)[0]
+        run_dir = Path(meta.run_dir)
+        for path in run_dir.glob("artifact.*"):
+            path.unlink()
+        (run_dir / "artifact" / "repo").mkdir(parents=True)
+        (run_dir / "artifact" / "repo" / "app.py").write_text("x = 1\n")
+        (run_dir / "artifact" / "link.py").symlink_to(run_dir / "run.json")
+        ref = state._artifact_reference(run_dir, meta.run_id)
+        status, _, body = self._get(ref["url"])
+        self.assertEqual((status, body), (200, "x = 1\n"))
+        base = f"/api/run/{urllib.parse.quote(meta.run_id, safe='')}/artifact"
+        for member, expected in (("/..%2Frun.json", 400), ("/link.py", 404),
+                                 ("/missing.py", 404), ("", 404)):
+            self.assertEqual(self._get(base + member)[0], expected, member)
+
+
 class TestLaunchConfirmGate(_Server):
     PAID: ClassVar[dict[str, str]] = {"task": "t-task", "orchestrator": "o/model", "worker": "w/model", "replicates": "2"}
 

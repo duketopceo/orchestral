@@ -196,6 +196,13 @@ def _collect_files(scrubbed: Path) -> dict[str, str]:
         if not p.is_file():
             continue
         rel = p.relative_to(scrubbed).as_posix()
+        if rel.startswith("artifact/"):
+            # the scrubber expands artifact.zip to artifact/<path>; the worker
+            # serves a member from artifact.members/<path>
+            safe = _safe_member(rel[len("artifact/"):])
+            if safe is not None and not p.is_symlink():
+                out[f"artifact.members/{safe}"] = base64.b64encode(p.read_bytes()).decode()
+            continue
         out[rel] = base64.b64encode(p.read_bytes()).decode()
         if p.name == "artifact.zip":
             try:

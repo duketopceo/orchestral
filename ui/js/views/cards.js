@@ -27,6 +27,13 @@ function rowContext(card, cohort) {
       : `${card.task_id || "run"}, ${card.run_group || "ungrouped"}`;
 }
 
+/* Story-card floor: the published row carries the provider/suite/date
+   provenance so readers see what a card was measured with. */
+function rowProvider(card) {
+  const prov = card.story?.provenance || "";
+  return prov ? `<span class="pub-row-prov">${esc(prov)}</span>` : "";
+}
+
 /* One row of the publish list: a link, so the whole row is the target. The
    selected row is the one whose card is previewed beside the list. */
 function publishRow(card, index, selected, rowHref) {
@@ -38,6 +45,7 @@ function publishRow(card, index, selected, rowHref) {
     <span class="pub-row-title">${esc(rowTitle(card))}</span>
     ${rate}
     <span class="pub-row-ctx">${esc(rowContext(card, story.cohort || {}))}${low ? " (thin sample)" : ""}</span>
+    ${rowProvider(card)}
   </a>`;
 }
 

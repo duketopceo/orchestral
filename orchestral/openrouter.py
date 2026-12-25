@@ -82,6 +82,7 @@ class OpenRouterClient:
     """
 
     supports_labels = True  # callers may pass labels= to chat()
+    supports_provider_pin = True  # callers may pass provider_pin= to chat()
 
     def __init__(
         self,
@@ -214,9 +215,10 @@ class OpenRouterClient:
         max_tokens: int = 4096,
         temperature: float = 0.4,
         labels: dict[str, Any] | None = None,
+        provider_pin: list[str] | None = None,
     ) -> dict[str, Any]:
         start = time.time()
-        response = self._post_with_retry("/chat/completions", {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
@@ -224,7 +226,21 @@ class OpenRouterClient:
             # ask OpenRouter to report usage.cost so runs can compare the
             # provider-reported charge against configured pricing (drift check)
             "usage": {"include": True},
-        }, labels=labels)
+        }
+        if provider_pin:
+            if self.provider != "openrouter":
+                raise ProviderConfigError(
+                    f"provider_pin is OpenRouter routing; this client serves "
+                    f"provider {self.provider!r}, which would ignore it")
+            # Only the pinned host, no fallback. A bare host slug still covers
+            # that host's own variants. `require_parameters` stays off: many
+            # pinned endpoints do not list `temperature`, and it would turn
+            # every call to them into a 404 instead of ignoring the parameter.
+            payload["provider"] = {
+                "order": list(provider_pin),
+                "allow_fallbacks": False,
+            }
+        response = self._post_with_retry("/chat/completions", payload, labels=labels)
 
         data = response.json()
         choices = data.get("choices")

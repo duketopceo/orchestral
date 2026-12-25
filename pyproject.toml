@@ -42,6 +42,9 @@ e2b = [
 shots = [
     "playwright>=1.40",
 ]
+sdk = [
+    "openrouter>=0.1",
+]
 tui = [
     # Upper bound: the TUI is written against the textual 8.x widget API;
     # a floating install must not drift onto an incompatible UI major.

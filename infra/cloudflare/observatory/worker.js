@@ -49,6 +49,30 @@ const CALL_COLUMNS = [
   "sequence", "worker_id", "dry_run", "created_at", "finish_reason",
 ];
 const ANNOTATION_COLUMNS = ["kind", "target", "flag", "note", "updated_at"];
+const BROADCAST_SPAN_COLUMNS = [
+  "span_id", "trace_id", "generation_id", "run_id", "task_id",
+  "role", "suite", "model", "provider",
+  "input_tokens", "output_tokens", "cost_usd", "latency_ms",
+  "status_code", "received_at",
+];
+const BROADCAST_BODY_KEYS = new Set([
+  "gen_ai.prompt",
+  "gen_ai.completion",
+  "gen_ai.content.prompt",
+  "gen_ai.content.completion",
+  "gen_ai.input.messages",
+  "gen_ai.output.messages",
+  "input",
+  "output",
+  "input_json",
+  "output_json",
+  "messages",
+  "prompt",
+  "completion",
+  "choices",
+  "call_previews",
+]);
+const BROADCAST_BODY_PREFIX_RE = /^gen_ai\.(prompt|completion)\./i;
 
 const ARTIFACT_TYPES = {
   html: "text/html; charset=utf-8",
@@ -143,8 +167,37 @@ async function serveArtifact(env, runId, member) {
 
 // --- /api routing -----------------------------------------------------------
 
+const PUBLIC_STATIC_API_PATHS = new Set([
+  "/api/meta",
+  "/api/meta.json",
+  "/api/leaderboard",
+  "/api/pairings",
+  "/api/groups",
+]);
+
+export function isPublicApiPath(pathname) {
+  if (PUBLIC_STATIC_API_PATHS.has(pathname)) return true;
+  const pairMatch = pathname.match(/^\/api\/pairings\.([^/]+)$/);
+  if (pairMatch) return isSafeSegment(pairMatch[1]);
+  const cardsMatch = pathname.match(/^\/api\/cards\.([^/]+)$/);
+  if (cardsMatch) return isSafeSegment(cardsMatch[1]);
+  const cardMatch = pathname.match(/^\/api\/card\/([^/]+)\/([^/]+)\.([^/]+)$/);
+  if (cardMatch) {
+    return (
+      isSafeSegment(cardMatch[1]) &&
+      isSafeSegment(cardMatch[2]) &&
+      isSafeSegment(cardMatch[3])
+    );
+  }
+  return false;
+}
+
 async function handleApi(env, url) {
   const p = url.pathname;
+
+  if (env.PUBLIC_MODE === "1" && !isPublicApiPath(p)) {
+    return json({ error: "not available on public scorecard" }, 403);
+  }
 
   // Endpoints that need live harness state or playwright — explicit 501
   // rather than a silent wrong answer.
@@ -280,7 +333,193 @@ async function verifyAccessJwt(assertion) {
   }
 }
 
+function isBroadcastBodyKey(key) {
+  const lower = String(key || "").toLowerCase();
+  return BROADCAST_BODY_KEYS.has(lower) || BROADCAST_BODY_PREFIX_RE.test(lower);
+}
+
+export function stripBroadcastBodies(value) {
+  if (Array.isArray(value)) {
+    const out = [];
+    for (const item of value) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof item.key === "string" &&
+        isBroadcastBodyKey(item.key)
+      ) {
+        continue;
+      }
+      out.push(stripBroadcastBodies(item));
+    }
+    return out;
+  }
+  if (!value || typeof value !== "object") return value;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (isBroadcastBodyKey(k)) continue;
+    out[k] = stripBroadcastBodies(v);
+  }
+  return out;
+}
+
+function readOtlpValue(val) {
+  if (val == null || typeof val !== "object") return val;
+  if ("stringValue" in val) return val.stringValue;
+  if ("intValue" in val) return Number(val.intValue);
+  if ("doubleValue" in val) return Number(val.doubleValue);
+  if ("boolValue" in val) return Boolean(val.boolValue);
+  return undefined;
+}
+
+function attrsToMap(attrs) {
+  const map = {};
+  if (Array.isArray(attrs)) {
+    for (const item of attrs) {
+      if (!item || typeof item.key !== "string") continue;
+      const v = readOtlpValue(item.value);
+      if (v !== undefined) map[item.key] = v;
+    }
+    return map;
+  }
+  if (attrs && typeof attrs === "object") {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined) map[k] = readOtlpValue(v);
+    }
+  }
+  return map;
+}
+
+function toNullableNumber(val) {
+  if (val == null || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toNullableString(val) {
+  if (val == null || val === "") return null;
+  return String(val);
+}
+
+export function extractBroadcastSpans(payload, receivedAt = new Date().toISOString()) {
+  const rawSpans = [];
+  if (payload && Array.isArray(payload.resourceSpans)) {
+    for (const rs of payload.resourceSpans) {
+      const resourceAttrs = attrsToMap(rs?.resource?.attributes);
+      for (const ss of rs?.scopeSpans || []) {
+        for (const span of ss?.spans || []) {
+          rawSpans.push({ span, resourceAttrs });
+        }
+      }
+    }
+  } else if (payload && Array.isArray(payload.spans)) {
+    for (const span of payload.spans) {
+      rawSpans.push({ span, resourceAttrs: {} });
+    }
+  }
+
+  const out = [];
+  for (const { span, resourceAttrs } of rawSpans) {
+    if (!span || typeof span !== "object") continue;
+    const attrs = { ...resourceAttrs, ...attrsToMap(span.attributes) };
+    const generationId = toNullableString(
+      attrs["gen_ai.response.id"] ?? attrs["openrouter.generation_id"] ?? span.generation_id ?? span.id
+    );
+    const spanId = toNullableString(span.spanId ?? span.span_id ?? generationId);
+    if (!spanId) continue;
+
+    let runId = attrs["trace.metadata.run_id"] ?? attrs["run_id"] ?? attrs["enduser.id"] ?? span.run_id ?? null;
+    if (typeof runId === "string" && runId.startsWith("orchestral:")) {
+      runId = runId.slice("orchestral:".length);
+    }
+
+    let latencyMs = toNullableNumber(attrs["latency_ms"] ?? span.latency_ms);
+    if (latencyMs == null && span.startTimeUnixNano != null && span.endTimeUnixNano != null) {
+      try {
+        const deltaNs = BigInt(span.endTimeUnixNano) - BigInt(span.startTimeUnixNano);
+        if (deltaNs >= 0n) latencyMs = Number(deltaNs) / 1e6;
+      } catch {
+        latencyMs = null;
+      }
+    }
+
+    out.push({
+      span_id: spanId,
+      trace_id: toNullableString(span.traceId ?? span.trace_id ?? attrs["trace.id"]),
+      generation_id: generationId,
+      run_id: toNullableString(runId),
+      task_id: toNullableString(
+        attrs["trace.metadata.task_id"] ?? attrs["trace.metadata.task"] ?? attrs["task_id"] ?? attrs["task"]
+      ),
+      role: toNullableString(attrs["trace.metadata.role"] ?? attrs["role"]),
+      suite: toNullableString(
+        attrs["trace.metadata.suite"] ?? attrs["trace.metadata.group"] ?? attrs["suite"] ?? attrs["group"]
+      ),
+      model: toNullableString(attrs["gen_ai.response.model"] ?? attrs["gen_ai.request.model"] ?? attrs["model"]),
+      provider: toNullableString(attrs["openrouter.provider_name"] ?? attrs["gen_ai.system"] ?? attrs["provider"]),
+      input_tokens: toNullableNumber(attrs["gen_ai.usage.input_tokens"] ?? attrs["gen_ai.usage.prompt_tokens"]),
+      output_tokens: toNullableNumber(attrs["gen_ai.usage.output_tokens"] ?? attrs["gen_ai.usage.completion_tokens"]),
+      cost_usd: toNullableNumber(attrs["gen_ai.usage.cost"] ?? attrs["openrouter.cost_usd"] ?? attrs["cost_usd"]),
+      latency_ms: latencyMs,
+      status_code: toNullableNumber(span.status?.code ?? attrs["http.response.status_code"] ?? span.status_code),
+      received_at: receivedAt,
+    });
+  }
+  return out;
+}
+
+function timingSafeEqual(a, b) {
+  const enc = new TextEncoder();
+  const ab = enc.encode(String(a || ""));
+  const bb = enc.encode(String(b || ""));
+  if (ab.length !== bb.length || ab.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i += 1) diff |= ab[i] ^ bb[i];
+  return diff === 0;
+}
+
+function verifyBroadcastSecret(request, env) {
+  const expected = env.OPENROUTER_BROADCAST_SECRET;
+  if (!expected) {
+    return json({ error: "broadcast ingest secret is not configured" }, 503);
+  }
+  const auth = request.headers.get("Authorization") || "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const sig = (request.headers.get("X-Webhook-Signature") || "").trim();
+  if (timingSafeEqual(bearer, expected) || timingSafeEqual(sig, expected)) {
+    return null;
+  }
+  return json({ error: "invalid broadcast webhook secret" }, 401);
+}
+
+export async function handleBroadcastIngest(request, env) {
+  if (request.method !== "POST") return json({ error: "POST only" }, 405);
+  const authError = verifyBroadcastSecret(request, env);
+  if (authError) return authError;
+  let raw;
+  try {
+    raw = await request.json();
+  } catch {
+    return json({ error: "body must be JSON" }, 400);
+  }
+  const nowIso = new Date().toISOString();
+  const datePart = nowIso.slice(0, 10);
+  const scrubbed = stripBroadcastBodies(raw);
+  const spans = extractBroadcastSpans(scrubbed, nowIso);
+  const r2Key = `broadcast/${datePart}/${crypto.randomUUID()}.json`;
+  try {
+    await env.BUCKET.put(r2Key, new TextEncoder().encode(JSON.stringify(scrubbed)));
+    await upsert(env, "openrouter_broadcast_spans", BROADCAST_SPAN_COLUMNS, spans);
+    return json({ ok: true, spans: spans.length, archived: r2Key });
+  } catch (e) {
+    return json({ error: e.message }, e.status || 500);
+  }
+}
+
 async function handleIngest(request, env, url) {
+  if (url.pathname === "/ingest/openrouter-broadcast") {
+    return handleBroadcastIngest(request, env);
+  }
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
   // Access (non_identity policy) validates the service token at the edge;
   // this verifies the assertion it issued and pins it to obs-ingest —

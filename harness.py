@@ -45,6 +45,7 @@ from orchestral.config import (
     ModelConfig,
     TaskSpec,
     find_task,
+    load_group_tasks,
     load_groups,
     load_models,
     load_task,
@@ -618,7 +619,16 @@ def cmd_validate(args: argparse.Namespace) -> None:
         else:
             print(f"  ok   {path.name} ({task.type})")
     try:
-        load_groups(Path(args.tasks_dir).parent / "groups.yaml")
+        groups_path = Path(args.tasks_dir).parent / "groups.yaml"
+        load_groups(groups_path)
+        for group_name, task_ids in load_group_tasks(groups_path).items():
+            missing_tasks = [tid for tid in task_ids if find_task(tid, args.tasks_dir) is None]
+            if missing_tasks:
+                failures += 1
+                print(
+                    f"  FAIL groups.yaml: group '{group_name}' references missing task(s): "
+                    f"{', '.join(missing_tasks)}"
+                )
     except Exception as exc:
         failures += 1
         print(f"  FAIL groups.yaml: {exc}")
@@ -1750,9 +1760,22 @@ def cmd_gate(args: argparse.Namespace) -> None:
 
 def cmd_export(args: argparse.Namespace) -> None:
     """Export run data: CSV for analysis, Markdown for human audit,
-    Inspect eval-log JSON for `inspect view` interop."""
+    Inspect eval-log JSON for `inspect view` interop, or scrubbed public
+    scorecard JSON snapshots."""
     store = RunStore(args.runs_dir)
     out_path = Path(args.out) if args.out else None
+
+    if args.format == "public-snapshot":
+        from orchestral.config import V2_CORE_SUITE
+        from orchestral.export import write_public_snapshot
+
+        target_dir = out_path or Path("data") / "public"
+        group = args.group or V2_CORE_SUITE
+        lb_path, cards_path = write_public_snapshot(
+            store, target_dir, tasks_dir=args.tasks_dir, group=group
+        )
+        print(f"Exported public snapshot ({group}) to {lb_path} and {cards_path}")
+        return
 
     if args.format == "inspect":
         from orchestral.export import inspect_eval_log, inspect_group_key, inspect_log_name
@@ -2829,9 +2852,11 @@ def build_parser() -> argparse.ArgumentParser:
     prices.add_argument("--json", action="store_true", help="Emit JSON")
     prices.set_defaults(func=cmd_prices)
 
-    export = sub.add_parser("export", help="Export runs as CSV, Inspect eval logs, or a single run as Markdown/JSONL")
+    export = sub.add_parser("export", help="Export runs as CSV, Inspect eval logs, public scorecard JSON, or a single run as Markdown/JSONL")
     _add_global_dir_flag(export, "--runs-dir", "Root directory for run data")
-    export.add_argument("--format", choices=["csv", "md", "jsonl", "inspect"], default="csv", help="Export format")
+    _add_global_dir_flag(export, "--tasks-dir", "Directory containing task specs")
+    export.add_argument("--format", choices=["csv", "md", "jsonl", "inspect", "public-snapshot"], default="csv", help="Export format")
+    export.add_argument("--group", default=None, help="Run group for public-snapshot export (default: v2-core-10)")
     export.add_argument("--run", default=None, help="Export a single run id (md audit, jsonl events, or inspect log)")
     export.add_argument("--leaderboard", action="store_true", help="Export pairing leaderboard as CSV")
     export.add_argument("--min-samples", type=int, default=MIN_LEADERBOARD_SAMPLES, help="Leaderboard low-evidence floor")

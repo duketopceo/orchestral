@@ -327,6 +327,7 @@ def pairing_leaderboard(
     unmetered_workers: Iterable[str] | None = None,
     cost_basis: str = "billed",
     bootstrap: int = 0,
+    required_tasks: Iterable[str] | None = None,
 ) -> list[PairingAggregate]:
     """Aggregate runs into leaderboard rows keyed on (orchestrator, worker).
 
@@ -351,9 +352,12 @@ def pairing_leaderboard(
     that was never measured.
     """
     unmetered = set(unmetered_workers or ())
+    required_set = frozenset(required_tasks) if required_tasks is not None else frozenset()
     published: dict[tuple[str, str], list[RunMeta]] = {}
     holdout: dict[tuple[str, str], int] = {}
     for r in runs:
+        if required_set and r.task_id not in required_set:
+            continue
         key = (r.orchestrator, r.worker)
         if is_holdout_run(r):
             holdout[key] = holdout.get(key, 0) + 1
@@ -455,8 +459,12 @@ def pairing_leaderboard(
             ),
             failures=failures,
             # thin samples never rank: evidence runs (verdicted) are the
-            # denominator that matters, not merely finished ones
-            low_sample=len(evidence) < min_samples,
+            # denominator that matters, not merely finished ones. When a suite
+            # declares required_tasks, incomplete task coverage also tails.
+            low_sample=(
+                len(evidence) < min_samples
+                or (bool(required_set) and len({r.task_id for r in evidence}) < len(required_set))
+            ),
             holdout_runs=holdout.get((orch, worker), 0),
         ))
     # thin samples never rank: low_sample rows always tail, whatever the

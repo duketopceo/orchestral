@@ -27,6 +27,7 @@ export const RETRY_DELAYS_MS = [1000, 2000, 4000];
 
 // Routes that need a capability the hosted mirror does not have.
 const LOCAL_ONLY = { "/new": "launch" };
+const HOSTED_PUBLIC_ROUTES = new Set(["/", "/leaderboard", "/cards", "/card", "/about"]);
 
 let current = null; // AbortController of the render in flight
 
@@ -41,6 +42,12 @@ function sleep(ms, signal) {
 }
 
 function dispatch(path, params) {
+  if (isHosted()) {
+    if (path === "/") return viewLeaderboard(params);
+    if (!HOSTED_PUBLIC_ROUTES.has(path)) {
+      return renderUnavailable({ label: "Go to Pairings", href: "#/leaderboard" });
+    }
+  }
   if (LOCAL_ONLY[path] && !can(LOCAL_ONLY[path])) return renderUnavailable();
   if (path === "/") return viewNow();
   if (path === "/runs") return viewRuns(params);
@@ -59,12 +66,12 @@ function dispatch(path, params) {
     action: { label: "Go to Now", href: "#/" } });
 }
 
-function renderUnavailable() {
+function renderUnavailable(action = { label: "Go to Now", href: "#/" }) {
   $view.innerHTML = stateHtml("missing", {
     heading: true, title: "Not available on this read-only build", attrs: 'id="not-available"',
     body: `This page launches or changes runs, which only the local observatory can do.
            Run <code>python harness.py serve</code> on the machine that holds the runs.`,
-    action: { label: "Go to Now", href: "#/" } });
+    action });
 }
 
 function renderError(e) {

@@ -29,6 +29,7 @@ from orchestral.calibrate import calibration_status
 from orchestral.config import (
     ConfigError,
     find_task,
+    load_group_tasks,
     load_models,
     load_task,
     load_yaml,
@@ -1899,8 +1900,17 @@ def pairings_payload(
     per-task-type strength/weakness, the dominant failure class, the groups
     each pairing appears in, and an orchestrator×worker matrix."""
     metas = _runs_for_group(store, group)
-    rows = pairing_leaderboard(metas, unmetered_workers=store.unmetered_workers(),
-                               bootstrap=500)
+    groups_file = (Path(tasks_dir).parent / "groups.yaml") if tasks_dir else Path("groups.yaml")
+    required_tasks = load_group_tasks(groups_file).get(group) if group else None
+    if required_tasks:
+        required_set = frozenset(required_tasks)
+        metas = [m for m in metas if m.task_id in required_set]
+    rows = pairing_leaderboard(
+        metas,
+        unmetered_workers=store.unmetered_workers(),
+        bootstrap=500,
+        required_tasks=required_tasks,
+    )
     bt = bradley_terry(stored_battles(metas))
     types = _task_types(store, tasks_dir)
     task_minutes = {
@@ -1945,7 +1955,7 @@ def pairings_payload(
             "best_type": best[0] if best else None,
             "worst_type": worst[0] if worst else None,
             "why": _pairing_why(r, best, worst, top_failure),
-            "low_n_best": is_low_n_best(r.evidence),
+            "low_n_best": is_low_n_best(r.evidence) or r.low_sample,
             "horizon": horizon_fit([
                 (task_minutes[m.task_id], bool(m.passes))
                 for m in cell

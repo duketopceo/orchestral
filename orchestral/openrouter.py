@@ -24,6 +24,41 @@ MAX_RETRIES = 3
 BASE_RETRY_DELAY_SECONDS = 1.0
 NON_RETRYABLE_STATUSES = {400, 401, 403, 404, 422}
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+USE_SDK_ENV = "ORCHESTRAL_USE_OPENROUTER_SDK"
+DEFAULT_RESEARCH_MODEL = "perplexity/sonar-pro"
+
+_TRACE_METADATA_KEYS = frozenset({
+    "run_id", "task", "task_id", "role", "group", "suite", "seed", "worker_id",
+})
+
+
+def build_broadcast_trace(labels: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Build an allowlisted OpenRouter Broadcast trace payload from call labels.
+
+    Only correlation identifiers enter metadata — prompt/completion content,
+    keys, and arbitrary caller fields are dropped.
+    """
+    if not labels:
+        return None
+    metadata: dict[str, str] = {}
+    for key, value in labels.items():
+        name = str(key)
+        if name not in _TRACE_METADATA_KEYS or value in (None, ""):
+            continue
+        metadata[name] = str(value)
+    if not metadata:
+        return None
+    trace: dict[str, Any] = {"metadata": metadata}
+    run_id = metadata.get("run_id")
+    if run_id:
+        trace["trace_id"] = run_id
+    role = metadata.get("role")
+    task = metadata.get("task_id") or metadata.get("task")
+    if role and task:
+        trace["span_name"] = f"{role}:{task}"
+    elif task or role:
+        trace["span_name"] = str(task or role)
+    return trace
 
 VIDEO_POLL_INTERVAL_SECONDS = 30.0
 VIDEO_MAX_WAIT_SECONDS = 600.0
@@ -91,9 +126,16 @@ class OpenRouterClient:
         provider: str = "openrouter",
         aig_token_env: str | None = None,
         direct_base_url: str | None = None,
+        use_sdk: bool | None = None,
     ):
         self.provider = provider
+        self.base_url = base_url
         self.direct_base_url = direct_base_url
+        self.use_sdk = (
+            os.environ.get(USE_SDK_ENV, "").strip() == "1"
+            if use_sdk is None
+            else bool(use_sdk)
+        )
         self.aig_token = ""
         if aig_token_env:
             self.aig_token = os.environ.get(aig_token_env, "").strip()
@@ -206,6 +248,28 @@ class OpenRouterClient:
             return response
         raise OpenRouterError(f"OpenRouter request to {path} failed after retries") from last_error
 
+    def _chat_via_sdk(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Dispatch chat completion through the official ``openrouter`` Python SDK."""
+        try:
+            from openrouter import OpenRouter  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise ProviderConfigError(
+                "openrouter SDK is not installed — pip install 'orchestral[sdk]'"
+            ) from exc
+        try:
+            client = OpenRouter(api_key=self.api_key, server_url=self.base_url)
+            raw = client.chat.send(**payload)
+        except Exception as exc:
+            raise OpenRouterError(f"OpenRouter SDK error: {str(exc)[:300]}") from exc
+        if isinstance(raw, dict):
+            return raw
+        model_dump = getattr(raw, "model_dump", None)
+        if callable(model_dump):
+            dumped = model_dump()
+            if isinstance(dumped, dict):
+                return dumped
+        raise OpenRouterError(f"Unexpected OpenRouter SDK response type: {type(raw).__name__}")
+
     def chat(
         self,
         *,
@@ -216,7 +280,7 @@ class OpenRouterClient:
         labels: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         start = time.time()
-        response = self._post_with_retry("/chat/completions", {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
@@ -224,9 +288,19 @@ class OpenRouterClient:
             # ask OpenRouter to report usage.cost so runs can compare the
             # provider-reported charge against configured pricing (drift check)
             "usage": {"include": True},
-        }, labels=labels)
+        }
+        if self.provider == "openrouter" and labels:
+            trace = build_broadcast_trace(labels)
+            if trace is not None:
+                payload["trace"] = trace
+            if labels.get("run_id"):
+                payload["user"] = f"orchestral:{labels['run_id']}"
 
-        data = response.json()
+        if self.use_sdk and self.provider == "openrouter" and not self.aig_token:
+            data = self._chat_via_sdk(payload)
+        else:
+            response = self._post_with_retry("/chat/completions", payload, labels=labels)
+            data = response.json()
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise OpenRouterError("Malformed chat response: no choices")
@@ -252,6 +326,36 @@ class OpenRouterClient:
             "finish_reason": choice.get("finish_reason"),
             "latency_ms": latency_ms,
             "raw_response": data,
+        }
+
+    def research(
+        self,
+        prompt: str,
+        *,
+        model: str = DEFAULT_RESEARCH_MODEL,
+        system: str | None = None,
+        max_tokens: int = 2048,
+        labels: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run citation-backed web research via OpenRouter (``perplexity/sonar-pro``).
+
+        Keeps billing, routing, and Broadcast tracing on OpenRouter instead of
+        introducing a separate Perplexity API key or MCP server.
+        """
+        messages: list[dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        res = self.chat(
+            model=model,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=0.2,
+            labels=labels,
+        )
+        return {
+            **res,
+            "citations": list(res["raw_response"].get("citations") or []),
         }
 
     def decide(

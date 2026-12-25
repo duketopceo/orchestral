@@ -82,3 +82,22 @@ Run on the final 1920x1080 and 1080x1080 files before anything is posted.
 - [ ] The end card (mark, wordmark, repository) is held for at least 2 seconds.
 - [ ] The caption of the Pairings beat says "fixture corpus" if the data is the
       fixture corpus, and names the source otherwise.
+
+## v2 Showcase cards + 5-second clip
+
+For day-to-day build-in-public sharing, v2 replaces the 45-second launch video
+with four deterministic Paper-theme SVG cards and an optional 5-second silent
+H.264 landing clip rendered directly from the scrubbed public JSON snapshots:
+
+```bash
+python3 harness.py export --format public-snapshot --out data/public
+python3 scripts/render-showcase-cards.py \
+  --leaderboard data/public/v2-leaderboard.json \
+  --cards data/public/v2-cards.json \
+  --out /tmp/orchestral-cards \
+  --clip /tmp/orchestral-cards/landing.mp4
+```
+
+Only `data/public/v2-leaderboard.json` and `data/public/v2-cards.json` are read;
+model-authored strings and raw transcripts never reach the renderer. `--clip`
+requires `ffmpeg` and `rsvg-convert`.

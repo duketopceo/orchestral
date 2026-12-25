@@ -162,6 +162,40 @@ Provisioned resource IDs and the Access policy correction live in
 `infra/cloudflare/resources.md`. The plan doc is
 `docs/plans/2026-10-02-001-feat-cloudflare-hosted-observatory-plan.md`.
 
+## OpenRouter Broadcast webhook (D1 + R2)
+
+To capture provider-side generation, token, cost, and latency spans without
+Datadog SaaS, point OpenRouter Broadcast's generic Webhook destination at this
+Worker:
+
+1. Set the dedicated webhook secret on the Worker:
+   ```bash
+   cd infra/cloudflare/observatory
+   wrangler secret put OPENROUTER_BROADCAST_SECRET
+   wrangler d1 execute orchestral-runs --file schema.sql --remote
+   ```
+2. In OpenRouter **Settings -> Observability -> Broadcast**, enable a **Webhook**
+   destination:
+   - URL: `https://obs.shippedit.dev/ingest/openrouter-broadcast`
+   - Header: `Authorization: Bearer <OPENROUTER_BROADCAST_SECRET>` (or
+     `X-Webhook-Signature: <OPENROUTER_BROADCAST_SECRET>`)
+3. The Worker strips all prompt/completion/message body fields recursively
+   before archiving the scrubbed JSON batch to R2
+   (`broadcast/YYYY-MM-DD/<uuid>.json`) and upserting normalized rows into D1
+   `openrouter_broadcast_spans`.
+4. Reconcile provider-reported spend against harness `calls`:
+   ```sql
+   SELECT
+     c.run_id,
+     ROUND(SUM(c.cost_usd), 6) AS harness_cost_usd,
+     ROUND(SUM(b.cost_usd), 6) AS broadcast_cost_usd,
+     COUNT(DISTINCT b.span_id) AS broadcast_spans
+   FROM calls c
+   LEFT JOIN openrouter_broadcast_spans b ON b.run_id = c.run_id
+   GROUP BY c.run_id
+   HAVING ABS(COALESCE(SUM(b.cost_usd), 0) - COALESCE(SUM(c.cost_usd), 0)) > 0.001;
+   ```
+
 ## What the hosted build cannot do
 
 Launch runs, start threads, flag stories, cancel jobs, estimate cost,

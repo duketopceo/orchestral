@@ -7,6 +7,7 @@ import hashlib
 import html.parser
 import io
 import json
+import os
 import platform
 import re
 import subprocess
@@ -26,14 +27,17 @@ from orchestral.agentexec import (
 from orchestral.apistub import check_api
 from orchestral.audit import VALIDATION_CHECKS
 from orchestral.codeexec import (
+    CODE_RUNTIME_ENV,
     DEFAULT_TIMEOUT_SECONDS,
+    ISOLATED_CODE_RUNTIME,
     check_code_quality,
     materialize,
     run_unittest_suite,
     score_from_report,
 )
-from orchestral.config import ModelConfig, TaskSpec
+from orchestral.config import V2_CORE_SUITE, ModelConfig, TaskSpec
 from orchestral.costs import CostLedger
+from orchestral.doctor import check_isolated_sandbox_ready
 from orchestral.extract import check_extraction
 from orchestral.fileset import (
     build_zip,
@@ -287,6 +291,14 @@ class Runner:
         )
 
     def run(self, task: TaskSpec, orchestrator: ModelConfig, worker: ModelConfig, judge: ModelConfig | None = None, extra_judges: list[ModelConfig] | None = None) -> RunMeta:
+        sandbox_isolated = os.environ.get(CODE_RUNTIME_ENV) == ISOLATED_CODE_RUNTIME
+        if self.run_group == V2_CORE_SUITE and not self.dry_run and task.type == "code":
+            ok, reasons = check_isolated_sandbox_ready(probe=False)
+            if not ok:
+                raise RuntimeError(
+                    f"{V2_CORE_SUITE} requires isolated sandbox runtime "
+                    f"({CODE_RUNTIME_ENV}={ISOLATED_CODE_RUNTIME}): " + "; ".join(reasons)
+                )
         # Resolve providers before the run dir exists — a bad provider config
         # fails fast instead of leaving a run stuck at "running". Pre-run
         # failures have no run dir to log to, so they land in the store's
@@ -320,6 +332,7 @@ class Runner:
             "sweep": self.sweep,
             "judge": judge.slug if judge else None,
             "run_group": self.run_group,
+            "sandbox_isolated": sandbox_isolated,
             "replicate": self.replicate,
             "seed": run_seed,
             "holdout": is_holdout(task),

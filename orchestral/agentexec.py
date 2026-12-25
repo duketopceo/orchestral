@@ -132,6 +132,7 @@ class AgentAdapter:
     name: str
     binary: str
     env_keys: tuple[str, ...] = ()
+    env_map: dict[str, str] = field(default_factory=dict)
     config_env: dict[str, str] = field(default_factory=dict)
     prompt_via: str = "argv"
     version_argv: tuple[str, ...] = ("--version",)
@@ -165,6 +166,25 @@ class _OpencodeAdapter(AgentAdapter):
         return argv
 
 
+class _PiAdapter(AgentAdapter):
+    """Adapter for @earendil-works/pi-coding-agent (`pi`)."""
+
+    def run_argv(self, binary_path: str, prompt: str) -> list[str]:
+        argv = [binary_path, "--print", "--mode", "json"]
+        if self.prompt_via == "argv":
+            argv.append(prompt)
+        return argv
+
+    def parse_usage(self, transcript: str) -> dict[str, Any] | None:
+        parsed = super().parse_usage(transcript)
+        if parsed is not None:
+            return parsed
+        tokens = 0
+        for m in re.finditer(r'"(?:input_tokens|output_tokens)":\s*(\d+)', transcript):
+            tokens += int(m.group(1))
+        return {"tokens": tokens} if tokens else None
+
+
 ADAPTERS: dict[str, AgentAdapter] = {
     "opencode": _OpencodeAdapter(
         name="opencode",
@@ -177,6 +197,15 @@ ADAPTERS: dict[str, AgentAdapter] = {
         },
         prompt_via="argv",
         install_hint="npm i -g opencode-ai  (see https://opencode.ai)",
+    ),
+    "pi": _PiAdapter(
+        name="pi",
+        binary="pi",
+        env_keys=("ORCHESTRAL_AGENT_API_KEY",),
+        env_map={"ORCHESTRAL_AGENT_API_KEY": "OPENROUTER_API_KEY"},
+        config_env={"PI_NO_CONFIG": "1"},
+        prompt_via="argv",
+        install_hint="npm i -g @earendil-works/pi-coding-agent  (see https://pi.dev)",
     ),
 }
 
@@ -386,6 +415,10 @@ def _minimal_env(adapter: AgentAdapter, workspace: Path) -> dict[str, str]:
         value = os.environ.get(key)
         if value:
             env[key] = value
+    for src, dst in adapter.env_map.items():
+        value = os.environ.get(src)
+        if value:
+            env[dst] = value
     return env
 
 

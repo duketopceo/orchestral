@@ -65,3 +65,27 @@ CREATE TABLE IF NOT EXISTS annotations (
   updated_at TEXT,
   PRIMARY KEY (kind, target)
 );
+
+-- OpenRouter Broadcast OTLP generation spans (body-stripped at ingest).
+-- Prompt/completion content is never stored here; this ledger exists to
+-- reconcile provider-reported cost/tokens/latency against `calls`.
+CREATE TABLE IF NOT EXISTS openrouter_broadcast_spans (
+  span_id        TEXT PRIMARY KEY,
+  trace_id       TEXT,
+  generation_id  TEXT,
+  run_id         TEXT,
+  task_id        TEXT,
+  role           TEXT,
+  suite          TEXT,
+  model          TEXT,
+  provider       TEXT,
+  input_tokens   INTEGER,
+  output_tokens  INTEGER,
+  cost_usd       REAL,
+  latency_ms     REAL,
+  status_code    INTEGER,
+  received_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_broadcast_run_id ON openrouter_broadcast_spans(run_id);
+CREATE INDEX IF NOT EXISTS idx_broadcast_gen_id ON openrouter_broadcast_spans(generation_id);

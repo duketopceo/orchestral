@@ -17,7 +17,9 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
+from orchestral import privacy
 from orchestral.apistub import check_api
 from orchestral.extract import check_extraction
 from orchestral.planners import TINY_PNG as PNG_BYTES
@@ -191,8 +193,7 @@ class TestScrubArchivePolicy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             runs_dir = Path(td) / "runs"
             run_dir = _make_run(runs_dir, "o/t/w/run1")
-            with zipfile.ZipFile(run_dir / "artifact.zip", "w") as archive:
-                archive.writestr("index.html", "SECRET_IN_ARCHIVE")
+            (run_dir / "artifact.zip").write_bytes(b"PK\x03\x04 not a readable zip")
             out_dir = Path(td) / "pub"
 
             with contextlib.redirect_stderr(io.StringIO()) as stderr:
@@ -314,8 +315,7 @@ class TestScrubArchivePolicy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             runs_dir = Path(td) / "runs"
             run_dir = _make_run(runs_dir, "o/t/w/run1")
-            with zipfile.ZipFile(run_dir / "artifact.zip", "w") as archive:
-                archive.writestr("index.html", "SECRET_IN_ARCHIVE")
+            (run_dir / "artifact.zip").write_bytes(b"PK\x03\x04 not a readable zip")
             secret = "sk-or-" + "a" * 30
             (run_dir / "worker-0.json").write_text(json.dumps({"completion": {"content": secret}}))
             out_dir = Path(td) / "pub"
@@ -943,6 +943,250 @@ class TestScrubCommandExitStatus(unittest.TestCase):
 
             self.assertNotEqual(rc, 0)
             self.assertIn("no runs found", stderr)
+
+
+class TestScrubExpandsArtifactArchive(unittest.TestCase):
+    """KTD9: a run's `artifact.zip` publishes as approved text members in `artifact/`."""
+
+    def _scrub(self, members: dict[str, bytes], **patches):
+        td = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, td, ignore_errors=True)
+        self.td = Path(td)
+        runs_dir = self.td / "runs"
+        run_dir = _make_run(runs_dir, "o/t/w/run1")
+        with zipfile.ZipFile(run_dir / "artifact.zip", "w") as archive:
+            for name, data in members.items():
+                archive.writestr(name, data)
+        out_dir = self.td / "pub"
+        with contextlib.ExitStack() as stack:
+            for attr, value in patches.items():
+                stack.enter_context(mock.patch(f"orchestral.privacy.{attr}", value))
+            with contextlib.redirect_stderr(io.StringIO()):
+                scrub_all(runs_dir, out_dir)
+        manifest = json.loads((out_dir / "manifest.json").read_text())
+        return out_dir / "o/t/w/run1", manifest[0]
+
+    def _zip_entry(self, entry: dict) -> dict:
+        return next(w for w in entry["scrub_withheld"] if w["file"] == "artifact.zip")
+
+    def test_text_members_expand_and_binary_member_is_withheld_by_name(self):
+        pub, entry = self._scrub({
+            "repo/a.py": b"print('a')\n",
+            "repo/b.py": b"print('b')\n",
+            "repo/native.so": b"\x7fELF\x00\x01",
+        })
+        self.assertEqual((pub / "artifact/repo/a.py").read_text(), "print('a')\n")
+        self.assertEqual((pub / "artifact/repo/b.py").read_text(), "print('b')\n")
+        self.assertFalse((pub / "artifact/repo/native.so").exists())
+        self.assertFalse((pub / "artifact.zip").exists())
+        zip_entry = self._zip_entry(entry)
+        self.assertEqual(zip_entry["status"], "withheld")
+        self.assertEqual(zip_entry["expanded"], ["repo/a.py", "repo/b.py"])
+        self.assertEqual([m["name"] for m in zip_entry["withheld_members"]], ["repo/native.so"])
+        self.assertNotIn("scrub_blocked", entry)
+
+    def test_scrub_command_exits_zero_when_only_the_archive_was_expanded(self):
+        import argparse
+
+        from harness import cmd_scrub
+
+        td = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, td, ignore_errors=True)
+        runs_dir = _make_run(Path(td) / "runs", "o/t/w/run1")
+        with zipfile.ZipFile(runs_dir / "artifact.zip", "w") as archive:
+            archive.writestr("a.py", "x = 1\n")
+            archive.writestr("native.so", b"\x00\x01")
+        args = argparse.Namespace(runs_dir=str(Path(td) / "runs"), scrub_dir=str(Path(td) / "pub"))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = cmd_scrub(args)
+        self.assertEqual(rc, 0)
+
+    def test_member_over_the_size_cap_is_withheld_and_the_rest_still_expand(self):
+        pub, entry = self._scrub(
+            {"big.py": b"x = 1\n" * 100, "small.py": b"y = 2\n"},
+            ARTIFACT_MEMBER_MAX_BYTES=64,
+        )
+        self.assertFalse((pub / "artifact/big.py").exists())
+        self.assertTrue((pub / "artifact/small.py").exists())
+        zip_entry = self._zip_entry(entry)
+        self.assertEqual([m["name"] for m in zip_entry["withheld_members"]], ["big.py"])
+
+    def test_total_size_cap_withholds_later_members(self):
+        pub, entry = self._scrub(
+            {"a.py": b"x" * 40, "b.py": b"y" * 40}, ARTIFACT_TOTAL_MAX_BYTES=60)
+        self.assertTrue((pub / "artifact/a.py").exists())
+        self.assertFalse((pub / "artifact/b.py").exists())
+        self.assertEqual([m["name"] for m in self._zip_entry(entry)["withheld_members"]], ["b.py"])
+
+    def test_parent_directory_member_is_rejected_and_never_written_outside(self):
+        pub, entry = self._scrub({"../evil.py": b"x = 1\n", "ok.py": b"y = 2\n"})
+        self.assertFalse((pub / "evil.py").exists())
+        self.assertFalse((pub.parent / "evil.py").exists())
+        self.assertFalse((pub / "artifact/evil.py").exists())
+        self.assertTrue((pub / "artifact/ok.py").exists())
+        names = [m["name"] for m in self._zip_entry(entry)["withheld_members"]]
+        self.assertEqual(len(names), 1)
+        self.assertIn("evil.py", names[0])
+
+    def test_answer_key_named_members_are_withheld(self):
+        pub, entry = self._scrub({
+            "repo/tests/reference.py": b"ANSWER = 1\n",
+            "repo/tests/test_hidden.py": b"def test_x(): pass\n",
+            "repo/solution.py": b"ANSWER = 1\n",
+            "repo/app.py": b"print('kept')\n",
+        })
+        self.assertEqual(sorted(p.name for p in (pub / "artifact").rglob("*") if p.is_file()),
+                         ["app.py"])
+        withheld = [m["name"] for m in self._zip_entry(entry)["withheld_members"]]
+        self.assertEqual(sorted(withheld), [
+            "repo/solution.py", "repo/tests/reference.py", "repo/tests/test_hidden.py"])
+
+    def test_member_text_carrying_hidden_test_markers_is_withheld(self):
+        pub, _ = self._scrub({
+            "notes.md": b"fail_to_pass: test_member_x\n",
+            "readme.md": b"hello\n",
+        })
+        self.assertFalse((pub / "artifact/notes.md").exists())
+        self.assertTrue((pub / "artifact/readme.md").exists())
+
+    def test_member_text_is_redacted_like_any_published_text(self):
+        secret = "sk-or-" + "a" * 30
+        pub, _ = self._scrub({
+            "cfg.json": json.dumps({"key": secret, "expected": "ANSWER_VALUE"}).encode(),
+            "run.sh": b"cd /home/someone/project\n",
+        })
+        published = (pub / "artifact/cfg.json").read_text() + (pub / "artifact/run.sh").read_text()
+        self.assertNotIn(secret, published)
+        self.assertNotIn("ANSWER_VALUE", published)
+        self.assertNotIn("/home/someone", published)
+
+    def test_unapproved_extension_and_nested_archive_members_are_withheld(self):
+        pub, entry = self._scrub({
+            "img.png": PNG_BYTES,
+            "inner.zip": b"PK\x03\x04 nested",
+            "data.py": b"PK\x03\x04 disguised archive",
+            "noext": b"plain text\n",
+        })
+        self.assertFalse((pub / "artifact").exists())
+        self.assertEqual(len(self._zip_entry(entry)["withheld_members"]), 4)
+
+    def _reasons(self, entry: dict) -> dict[str, str]:
+        return {m["name"]: m["reason"] for m in self._zip_entry(entry)["withheld_members"]}
+
+    def test_corrupt_deflate_member_does_not_abort_the_batch(self):
+        with tempfile.TemporaryDirectory() as td:
+            runs_dir = Path(td) / "runs"
+            for run in ("run1", "run2"):
+                path = _make_run(runs_dir, f"o/t/w/{run}") / "artifact.zip"
+                with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+                    archive.writestr("a.py", "x = 1\n" * 500)
+                raw = bytearray(path.read_bytes())
+                raw[34:44] = b"\xff" * 10
+                path.write_bytes(raw)
+            out_dir = Path(td) / "pub"
+            with contextlib.redirect_stderr(io.StringIO()):
+                copied = scrub_all(runs_dir, out_dir)
+            manifest = json.loads((out_dir / "manifest.json").read_text())
+            self.assertEqual(len(copied), 2)
+            for entry in manifest:
+                self.assertEqual(self._reasons(entry), {"a.py": "member could not be read"})
+
+    def test_file_and_directory_member_collision_is_withheld(self):
+        pub, entry = self._scrub({"a.py": b"x = 1\n", "a.py/b.py": b"y = 2\n"})
+        self.assertEqual((pub / "artifact/a.py").read_text(), "x = 1\n")
+        self.assertEqual(self._reasons(entry), {"a.py/b.py": "conflicts with another member path"})
+
+    def test_equivalent_member_paths_never_overwrite_each_other(self):
+        for first, second in (("a/./b.py", "a/b.py"), ("a/b.py", "a\\b.py"), ("A.py", "a.py")):
+            with self.subTest(second=second):
+                pub, entry = self._scrub({first: b"first\n", second: b"second\n"})
+                files = [p for p in (pub / "artifact").rglob("*") if p.is_file()]
+                self.assertEqual([p.read_text() for p in files], ["first\n"])
+                self.assertEqual(self._zip_entry(entry)["expanded"], [first])
+                self.assertEqual(self._reasons(entry), {second: "duplicate member name"})
+
+    def test_member_whose_path_carries_private_text_is_withheld(self):
+        pub, entry = self._scrub({"notes/someone@example.com.md": b"hi\n", "ok.py": b"x = 1\n"})
+        self.assertEqual([p.name for p in (pub / "artifact").rglob("*")], ["ok.py"])
+        self.assertNotIn("someone@example.com", json.dumps(entry))
+
+    def test_member_that_cannot_be_written_or_parsed_is_withheld(self):
+        pub, entry = self._scrub({
+            "x" * 300 + ".py": b"x = 1\n",
+            "digits.json": b"9" * 5000,
+            "ok.py": b"y = 2\n",
+        })
+        self.assertEqual([p.name for p in (pub / "artifact").rglob("*")], ["ok.py"])
+        self.assertEqual(set(self._reasons(entry).values()), {"member could not be scrubbed"})
+
+    def test_unicode_equivalent_paths_never_overwrite_or_delete_a_published_member(self):
+        nfc, nfd = "caf\u00e9.py", "cafe\u0301.py"
+        for first, second in ((nfd, nfc), (nfd + "/x.py", nfc)):
+            with self.subTest(first=first):
+                pub, entry = self._scrub({first: b"first\n", second: b"second\n"})
+                files = [p for p in (pub / "artifact").rglob("*") if p.is_file()]
+                self.assertEqual([p.read_text() for p in files], ["first\n"])
+                self.assertEqual(self._zip_entry(entry)["expanded"], [first])
+
+    def test_member_with_an_undecodable_local_name_is_withheld(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "artifact.zip"
+            with zipfile.ZipFile(src, "w") as archive:
+                archive.writestr("a.py", "x = 1\n")
+            raw = bytearray(src.read_bytes())
+            raw[7] |= 0x08
+            raw[30] = 0xFF
+            src.write_bytes(raw)
+            result = privacy._expand_artifact_zip(src, Path(td) / "out")
+            self.assertEqual(result["expanded"], [])
+            self.assertEqual(result["withheld_members"][0]["reason"], "member could not be read")
+
+    def test_private_text_in_json_keys_is_redacted_without_losing_entries(self):
+        pub, _ = self._scrub({"a.json": json.dumps(
+            {"one@example.com": 1, "two@example.com": 2, "/Users/bob/x": 3}).encode()})
+        text = (pub / "artifact/a.json").read_text()
+        self.assertNotIn("@example.com", text)
+        self.assertNotIn("/Users/bob", text)
+        self.assertEqual(sorted(json.loads(text).values()), [1, 2, 3])
+
+    def test_many_colliding_json_keys_are_numbered_once_each(self):
+        class CountingKey(str):
+            hashes = 0
+
+            def __hash__(self) -> int:
+                CountingKey.hashes += 1
+                return super().__hash__()
+
+        source = {f"a{i}@example.com": i for i in range(3000)}
+        source["[REDACTED_email]#2"] = -1
+        with mock.patch.object(privacy, "scrub_text", lambda text: CountingKey(
+                text if text.startswith("[") else "[REDACTED_email]")):
+            out = privacy.scrub_dict(source)
+        self.assertEqual(len(out), 3001)
+        self.assertEqual(out["[REDACTED_email]#2"], -1)
+        self.assertLess(CountingKey.hashes, 20 * len(source))
+
+    def test_unloadable_top_level_json_is_blocked_and_the_batch_continues(self):
+        for name, body in (("artifact.json", b"9" * 5000), ("artifact.json", b"[" * 100000 + b"]" * 100000),
+                           ("artifact.jsonl", b"9" * 5000)):
+            with self.subTest(name=name, start=body[:1]), tempfile.TemporaryDirectory() as td:
+                runs_dir = Path(td) / "runs"
+                _make_run(runs_dir, "o/t/w/run1", files={name: body})
+                with contextlib.redirect_stderr(io.StringIO()):
+                    scrub_all(runs_dir, Path(td) / "pub")
+                entry = json.loads((Path(td) / "pub/manifest.json").read_text())[0]
+                self.assertEqual([b["file"] for b in entry["scrub_blocked"]], [name])
+                self.assertFalse((Path(td) / "pub/o/t/w/run1" / name).exists())
+
+    def test_corrupt_archive_is_still_blocked(self):
+        td = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, td, ignore_errors=True)
+        runs_dir = Path(td) / "runs"
+        _make_run(runs_dir, "o/t/w/run1", files={"artifact.zip": b"PK\x03\x04 not a zip"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            scrub_all(runs_dir, Path(td) / "pub")
+        manifest = json.loads((Path(td) / "pub/manifest.json").read_text())
+        self.assertEqual([b["file"] for b in manifest[0]["scrub_blocked"]], ["artifact.zip"])
 
 
 

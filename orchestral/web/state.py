@@ -1280,6 +1280,22 @@ def timeline_payload(run_dir: Path) -> list[dict[str, Any]]:
     return ordered
 
 
+def _artifact_dir_members(run_dir: Path) -> list[tuple[str, int]]:
+    """Files of a scrubbed run's `artifact/` dir as (posix path, bytes).
+
+    The scrubber publishes an `artifact.zip` as text files under `artifact/`
+    (see `privacy._expand_artifact_zip`). Symlinks are skipped and the walk stays
+    inside the directory."""
+    root = Path(run_dir) / "artifact"
+    if not root.is_dir() or root.is_symlink():
+        return []
+    out: list[tuple[str, int]] = []
+    for f in sorted(root.rglob("*")):
+        if f.is_file() and not f.is_symlink():
+            out.append((f.relative_to(root).as_posix(), f.stat().st_size))
+    return out
+
+
 def artifact_info(run_dir: Path) -> dict[str, Any] | None:
     """Metadata for the stored artifact — the SPA decides how to preview it.
 
@@ -1295,7 +1311,14 @@ def artifact_info(run_dir: Path) -> dict[str, Any] | None:
     run_dir = Path(run_dir)
     artifacts = sorted(run_dir.glob("artifact.*"))
     if not artifacts:
-        return None
+        dir_members = _artifact_dir_members(run_dir)
+        if not dir_members:
+            return None
+        return {
+            "name": "artifact", "ext": "dir",
+            "bytes": sum(size for _, size in dir_members),
+            "members": [{"name": name, "bytes": size} for name, size in dir_members],
+        }
     p = artifacts[0]
     ext = p.suffix.lstrip(".").lower()
     info: dict[str, Any] = {"name": p.name, "ext": ext, "bytes": p.stat().st_size}
@@ -2192,7 +2215,16 @@ def _artifact_reference(run_dir: Path, run_id: str) -> dict[str, Any] | None:
     """Reference-only artifact metadata; bytes are loaded by the evidence endpoint."""
     artifacts = sorted(run_dir.glob("artifact.*"))
     if not artifacts:
-        return None
+        dir_members = _artifact_dir_members(run_dir)
+        member = _preferred_artifact_member([n for n, _ in dir_members])
+        if not member:
+            return None
+        ext = Path(member).suffix.lstrip(".").lower()
+        base = f"/api/run/{quote(run_id, safe='')}/artifact/"
+        return {
+            "name": member, "ext": ext, "kind": _media_kind(ext), "media_type": "archive",
+            "bytes": dict(dir_members)[member], "url": base + quote(member, safe=""),
+        }
     artifact = artifacts[0]
     if artifact.suffix.lower() == ".zip":
         try:

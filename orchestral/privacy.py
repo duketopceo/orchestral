@@ -38,12 +38,17 @@ describe what the model did. The key describes what the right answer was.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import lzma
 import re
 import shutil
 import sys
+import unicodedata
+import zipfile
+import zlib
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 # Extend this list with patterns that match your own sensitive data.
@@ -154,7 +159,28 @@ GRADED_KEYS = frozenset({
     "expected_preview",
     "reference_sql",
     "required_content",
+    # Repo-suite (v4-wide) oracle material. `cubeexec.run_repo_suite` echoes the
+    # hidden `fail_to_pass` names into its report, and a task spec's `reference`,
+    # `reference_text`, `reference_files` and `test_files` are the reference
+    # solution and the hidden test sources. No run file uses these names for
+    # anything else.
+    "fail_to_pass",
+    # `member_results` is keyed by the oracle member names and `verify_command`
+    # names the hidden test files; the aggregate counts (`members_total`,
+    # `members_passed`, the miss counts) are kept.
+    "member_results",
+    "verify_command",
+    "test_files",
+    "reference",
+    "reference_text",
+    "reference_files",
 })
+
+# A dict holding any of these is a repo-suite (v4-wide) execution report, whose
+# `output_tail` is the hidden suite's own output.
+_REPO_SUITE_MARKERS = frozenset({"fail_to_pass", "member_results", "verify_command"})
+# Free text in that report which can quote a hidden test; published as a length.
+_REPO_SUITE_TEXT_KEYS = frozenset({"output_tail", "error", "member_results_error"})
 
 # Answer-key names that are NOT unique, so they are only stripped inside a task
 # `metadata` object, where the name can only be a task-spec key.
@@ -177,6 +203,34 @@ _CALL_BODY_REASON = (
     "candidate's response; cost, latency, token counts and model identity are kept"
 )
 
+
+# `artifact.zip` (a v4-wide run's changed files) publishes as text, not as the
+# archive: the archive cannot be redacted, but each text member can. Publication
+# stays an allowlist, so a member is expanded only when its extension is approved
+# and it passes the same text, redaction and answer-key rules as any other file.
+ARTIFACT_ZIP = "artifact.zip"
+ARTIFACT_DIR = "artifact"
+ARTIFACT_TEXT_EXTS = frozenset({
+    ".py", ".pyi", ".md", ".rst", ".txt", ".json", ".yaml", ".yml", ".toml", ".cfg",
+    ".ini", ".html", ".css", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".sh", ".sql",
+    ".csv", ".xml", ".diff", ".patch", ".rs", ".go", ".c", ".h",
+})
+ARTIFACT_MEMBER_MAX_BYTES = 256 * 1024
+ARTIFACT_TOTAL_MAX_BYTES = 2 * 1024 * 1024
+ARTIFACT_MAX_MEMBERS = 200
+# A member that looks like the answer key or the hidden suite is withheld even
+# when its text is clean: its stem or a directory in its path names the oracle,
+# or its text carries the harness's hidden-test markers.
+_ANSWER_KEY_STEMS = frozenset({
+    "reference", "expected", "expected_answer", "solution", "answer", "oracle", "golden",
+    "conftest",
+})
+_ANSWER_KEY_DIRS = frozenset({"tests", "test", "__tests__", "hidden", "oracle"})
+_HIDDEN_TEST_MARKERS = ("fail_to_pass", "test_member_")
+_ARCHIVE_REASON = (
+    "archive contents cannot be redacted as an archive; approved text members are "
+    "published as files under artifact/ and every other member is listed by name"
+)
 
 
 class _BlockedPublicationFile(Exception):
@@ -318,15 +372,35 @@ def scrub_dict(obj: Any) -> Any:
     if isinstance(obj, str):
         return scrub_text(obj)
     if isinstance(obj, dict):
-        return {k: scrub_dict(v) for k, v in obj.items()}
+        out: dict[Any, Any] = {}
+        # Next number per redacted key, so many collisions stay linear.
+        numbers: dict[Any, int] = {}
+        for key, value in obj.items():
+            clean = base = scrub_text(key) if isinstance(key, str) else key
+            # Two keys can redact to the same text; number them, never drop one.
+            while clean in out or (clean != key and clean in obj):
+                numbers[base] = numbers.get(base, 1) + 1
+                clean = f"{base}#{numbers[base]}"
+            out[clean] = scrub_dict(value)
+        return out
     if isinstance(obj, list):
         return [scrub_dict(i) for i in obj]
     return obj
 
 
 
+_WITHHELD_ERROR = "[withheld: hidden-suite error text]"
+
+
+def _names_graded_key(text: str) -> bool:
+    """Does unparseable JSON text name an answer key? Its value cannot be removed."""
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
+    return any(f'"{key}"' in text for key in GRADED_KEYS | _REPO_SUITE_MARKERS)
+
+
 def withhold_graded_keys(
-    obj: Any, found: set[str] | None = None, in_metadata: bool = False
+    obj: Any, found: set[str] | None = None, in_metadata: bool = False,
+    in_suite_report: bool = False,
 ) -> Any:
     """Drop answer-key keys at every depth. Returns the reduced object.
 
@@ -340,16 +414,35 @@ def withhold_graded_keys(
     """
     if isinstance(obj, dict):
         out: dict[str, Any] = {}
+        # A repo-suite execution report can quote hidden test names and assertion
+        # text in its output tail and error strings; each is replaced by its length.
+        repo_suite = bool(_REPO_SUITE_MARKERS & obj.keys())
+        # The validator copies `execution.error` into the report's own `errors`, and
+        # `revalidate` keeps older copies in `errors_was`, so in a report on a
+        # repo suite every entry is withheld rather than matched.
+        execution = obj.get("execution")
+        in_suite_report = in_suite_report or (
+            isinstance(execution, dict) and bool(_REPO_SUITE_MARKERS & execution.keys()))
         for key, value in obj.items():
+            if repo_suite and key in _REPO_SUITE_TEXT_KEYS and isinstance(value, str):
+                if found is not None:
+                    found.add(key)
+                out[f"{key}_withheld"] = {"chars": len(value)}
+                continue
+            if in_suite_report and key in ("errors", "errors_was") and isinstance(value, list):
+                if value and found is not None:
+                    found.add(key)
+                out[key] = [_WITHHELD_ERROR] * len(value)
+                continue
             nested = in_metadata or key == "metadata"
             if key in GRADED_KEYS or (nested and key in GRADED_METADATA_KEYS):
                 if found is not None:
                     found.add(key)
                 continue
-            out[key] = withhold_graded_keys(value, found, nested)
+            out[key] = withhold_graded_keys(value, found, nested, in_suite_report)
         return out
     if isinstance(obj, list):
-        return [withhold_graded_keys(item, found, in_metadata) for item in obj]
+        return [withhold_graded_keys(item, found, in_metadata, in_suite_report) for item in obj]
     return obj
 
 
@@ -422,17 +515,29 @@ def _scrub_file(src: Path, dst: Path) -> dict[str, Any]:
         _remove_output(dst)
         raise _BlockedPublicationFile("text content could not be safely scrubbed") from exc
 
-    suffix = src.suffix.lower()
+    try:
+        return _write_scrubbed_text(text, src.suffix.lower(), dst)
+    except (ValueError, RecursionError) as exc:
+        _remove_output(dst)
+        raise _BlockedPublicationFile("text content could not be safely scrubbed") from exc
+
+
+def _write_scrubbed_text(text: str, suffix: str, dst: Path) -> dict[str, Any]:
+    """Redact `text` by file type and write it to dst. Returns what was withheld."""
+    withheld: dict[str, Any] = {}
     found: set[str] = set()
     call_bodies = 0
     if suffix == ".jsonl":
-
         out_lines = []
         for line in text.splitlines():
             try:
                 data = json.loads(line)
             except json.JSONDecodeError:
-                out_lines.append(scrub_text(line))
+                if _names_graded_key(line):
+                    found.add("unparseable_line")
+                    out_lines.append(json.dumps({"line_withheld": {"chars": len(line)}}))
+                else:
+                    out_lines.append(scrub_text(line))
             else:
                 prepared, stripped = _prepare_event(data, found)
                 call_bodies += int(stripped)
@@ -441,7 +546,11 @@ def _scrub_file(src: Path, dst: Path) -> dict[str, Any]:
     elif suffix == ".json":
         try:
             data = json.loads(text)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
+            if _names_graded_key(text):
+                _remove_output(dst)
+                raise _BlockedPublicationFile(
+                    "unparseable JSON names an answer key that cannot be removed") from exc
             dst.write_text(scrub_text(text), encoding="utf-8")
         else:
             dst.write_text(
@@ -455,6 +564,125 @@ def _scrub_file(src: Path, dst: Path) -> dict[str, Any]:
     if call_bodies:
         withheld["llm_call_bodies"] = call_bodies
     return withheld
+
+
+def _member_block_reason(name: str, info: zipfile.ZipInfo) -> str | None:
+    """Why this archive member is not published, or None when it may be expanded."""
+    normalized = name.replace("\\", "/")
+    path = PurePosixPath(normalized)
+    if not name or "\x00" in name or normalized.startswith("/") or ".." in path.parts:
+        return "unsafe path"
+    if (info.external_attr >> 16) & 0o170000 == 0o120000:
+        return "symbolic links are not approved for publication"
+    if path.suffix.lower() not in ARTIFACT_TEXT_EXTS:
+        return "extension is not an approved text type"
+    stem = path.stem.lower()
+    if stem in _ANSWER_KEY_STEMS or stem.startswith("test_") or stem.endswith("_test"):
+        return "named like an answer key or hidden test"
+    if any(part.lower() in _ANSWER_KEY_DIRS for part in path.parts[:-1]):
+        return "under a test or answer-key directory"
+    return None
+
+
+def _expand_artifact_zip(src: Path, out_root: Path) -> dict[str, Any] | None:
+    """Expand the approved text members of `src` under `out_root`.
+
+    Returns the manifest fields for the archive (`expanded`, `withheld_members`),
+    or None when `src` is not a readable zip, in which case the caller treats it
+    like any other unreadable archive and blocks it. Each member is read under a
+    byte bound (the declared size is not trusted), must pass the same text rules
+    as any published file, and goes through the same redaction and answer-key
+    withholding. A member that fails any rule is listed by name and not written.
+    """
+    try:
+        archive = zipfile.ZipFile(src)
+    except (zipfile.BadZipFile, OSError, NotImplementedError, ValueError):
+        return None
+    expanded: list[str] = []
+    withheld_members: list[dict[str, str]] = []
+    graded: set[str] = set()
+    total = 0
+    root = out_root.resolve()
+    # Case-folded and Unicode-normalised, so two members never share a file on a
+    # disk that treats their names as equal.
+    files: set[tuple[str, ...]] = set()
+    dirs: set[tuple[str, ...]] = set()
+    with archive:
+        infos = sorted((i for i in archive.infolist() if not i.is_dir()), key=lambda i: i.filename)
+        for info in infos:
+            name = info.filename
+            reason = _member_block_reason(name, info)
+            parts = tuple(
+                unicodedata.normalize("NFC", unicodedata.normalize("NFC", part).casefold())
+                for part in PurePosixPath(name.replace("\\", "/")).parts)
+            parents = {parts[:i] for i in range(1, len(parts))}
+            if reason is None and scrub_text(name) != name:
+                reason = "path carries text that must be redacted"
+            if reason is None and parts in files:
+                reason = "duplicate member name"
+            if reason is None and (parts in dirs or parents & files):
+                reason = "conflicts with another member path"
+            if reason is None and len(expanded) >= ARTIFACT_MAX_MEMBERS:
+                reason = "member count cap exceeded"
+            data = b""
+            if reason is None and info.file_size > ARTIFACT_MEMBER_MAX_BYTES:
+                reason = "over the per-file size cap"
+            if reason is None:
+                try:
+                    with archive.open(info) as fh:
+                        data = fh.read(ARTIFACT_MEMBER_MAX_BYTES + 1)
+                except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, ValueError,
+                        zlib.error, lzma.LZMAError):
+                    reason = "member could not be read"
+            if reason is None and len(data) > ARTIFACT_MEMBER_MAX_BYTES:
+                reason = "over the per-file size cap"
+            if reason is None and total + len(data) > ARTIFACT_TOTAL_MAX_BYTES:
+                reason = "total size cap exceeded"
+            if reason is None:
+                reason = _publication_block_reason(Path(name), data[:8192])
+            text = ""
+            if reason is None:
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    reason = "non-text content is not approved for publication"
+            if reason is None and any(m in text.lower() for m in _HIDDEN_TEST_MARKERS):
+                reason = "carries hidden-test markers"
+            dest = (out_root / name.replace("\\", "/")).resolve()
+            if reason is None and (not dest.is_relative_to(root) or dest == root):
+                reason = "unsafe path"
+            found: dict[str, Any] = {}
+            if reason is None:
+                created = False
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    # Exclusive create: an existing path belongs to another member.
+                    dest.open("x").close()
+                    created = True
+                    found = _write_scrubbed_text(text, PurePosixPath(name).suffix.lower(), dest)
+                except (OSError, ValueError, RecursionError, _BlockedPublicationFile):
+                    # The model chose this name and content; one bad member must
+                    # not stop the rest of the publication.
+                    if created:
+                        with contextlib.suppress(OSError):
+                            dest.unlink(missing_ok=True)
+                    reason = "member could not be scrubbed"
+            if reason is not None:
+                withheld_members.append({"name": scrub_text(name)[:200], "reason": reason})
+                continue
+            files.add(parts)
+            dirs |= parents
+            graded.update(found.get("graded_keys", []))
+            expanded.append(name)
+            total += len(data)
+    result: dict[str, Any] = {
+        "reason": _ARCHIVE_REASON,
+        "expanded": expanded,
+        "withheld_members": withheld_members,
+    }
+    if graded:
+        result["graded_keys"] = sorted(graded)
+    return result
 
 
 def _scrub_dir(src: Path, dst: Path) -> tuple[Path, list[dict[str, str]], list[dict[str, Any]]]:
@@ -490,6 +718,11 @@ def _scrub_dir(src: Path, dst: Path) -> tuple[Path, list[dict[str, str]], list[d
                 "status": "omitted",
             })
             continue
+        if f.is_file() and f.name == ARTIFACT_ZIP and not f.is_symlink():
+            archive = _expand_artifact_zip(f, dst / ARTIFACT_DIR)
+            if archive is not None:
+                withheld.append({"file": f.name, **archive})
+                continue
         if f.is_file() and _is_allowed(f.name):
             try:
                 found = _scrub_file(f, dst / f.name)
@@ -519,7 +752,16 @@ def scrub_run(src: Path, out_dir: Path) -> Path:
     """
     if run_is_holdout(src):
         raise HoldoutRunError(str(src))
-    dst, omitted, _withheld_fields = _scrub_dir(src, out_dir / src.name)
+    dst, omitted, withheld_fields = _scrub_dir(src, out_dir / src.name)
+    members = sorted(
+        m["name"] for item in withheld_fields for m in item.get("withheld_members", []))
+    if members:
+        print(
+            f"warning: {len(members)} archive member(s) withheld from {src.name} "
+            f"({', '.join(members)}); use `orchestral scrub` to record the reason for "
+            "each in a manifest.",
+            file=sys.stderr,
+        )
     blocked = sorted(item["file"] for item in omitted if item["status"] == "blocked")
     if blocked:
         print(
@@ -607,6 +849,7 @@ def scrub_all(runs_dir: Path = Path("runs"), out_dir: Path = Path("runs-pub")) -
                     "file": item["file"],
                     "reason": _GRADED_KEY_REASON if "graded_keys" in item else _CALL_BODY_REASON,
                     "status": "withheld",
+                    # an item that names its own reason (the expanded archive) wins
                     **{k: v for k, v in item.items() if k != "file"},
                 }
                 for item in sorted(withheld_fields, key=lambda i: i["file"])

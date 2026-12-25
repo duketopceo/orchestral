@@ -358,7 +358,8 @@ Implemented task types: **HTML page generation**, **image generation**
 (OpenRouter Images API), **video generation** (OpenRouter Videos API ,
 submit/poll/download; `--judge` is skipped for video runs), **multi-file
 projects** (workers return a JSON file set, merged into a reproducible
-`artifact.zip`; archives are never published by `scrub`), **code tasks**
+`artifact.zip`; `scrub` never publishes the archive, only its approved text
+members after redaction), **code tasks**
 (same file-set contract; hidden `metadata.tests` execute through the
 isolated runtime's verifier runner, score = fraction of tests passed,
 replicates give pass@k), and **constraint tasks** (workers produce text under hard

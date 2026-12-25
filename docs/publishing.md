@@ -115,6 +115,11 @@ manifest records any withheld file.
   fields are separate lists: an omitted file is absent from the tree, a withheld
   field is a hole inside a file that was published.
 
+- **Withholds hidden-suite error text.** In a repo-suite execution report,
+  `output_tail`, `error` and `member_results_error` are replaced by their length,
+  and every entry in that report's `errors` and `errors_was` lists is replaced
+  by a marker. JSON that cannot be parsed and names an answer key is blocked; a
+  JSONL line like that is replaced by its length.
 - **Expands `artifact.zip` into text files.** A readable `artifact.zip` is not
   copied; its approved text members are written under `artifact/` in the
   scrubbed run, each through the same redaction and answer-key rules as any
@@ -125,7 +130,8 @@ manifest records any withheld file.
   read, not on the size the archive declares. A member is withheld, listed by
   name only, when it has an unapproved extension, is binary, non-UTF-8, a
   nested archive or a symbolic link, has an unsafe path (`../`, absolute),
-  exceeds a cap, is named like an answer key (`reference.*`, `expected.*`,
+  cannot be read or scrubbed, has a path that needs redaction or that clashes
+  with another member, exceeds a cap, is named like an answer key (`reference.*`, `expected.*`,
   `solution.*`, `test_*`, `conftest.py`), sits under a `tests/`-style
   directory, or carries the hidden-test markers `fail_to_pass` or
   `test_member_`. The archive is recorded in the run's `scrub_withheld` as

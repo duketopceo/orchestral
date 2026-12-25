@@ -38,11 +38,15 @@ describe what the model did. The key describes what the right answer was.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import lzma
 import re
 import shutil
 import sys
+import unicodedata
 import zipfile
+import zlib
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -175,6 +179,8 @@ GRADED_KEYS = frozenset({
 # A dict holding any of these is a repo-suite (v4-wide) execution report, whose
 # `output_tail` is the hidden suite's own output.
 _REPO_SUITE_MARKERS = frozenset({"fail_to_pass", "member_results", "verify_command"})
+# Free text in that report which can quote a hidden test; published as a length.
+_REPO_SUITE_TEXT_KEYS = frozenset({"output_tail", "error", "member_results_error"})
 
 # Answer-key names that are NOT unique, so they are only stripped inside a task
 # `metadata` object, where the name can only be a task-spec key.
@@ -366,15 +372,34 @@ def scrub_dict(obj: Any) -> Any:
     if isinstance(obj, str):
         return scrub_text(obj)
     if isinstance(obj, dict):
-        return {k: scrub_dict(v) for k, v in obj.items()}
+        out: dict[Any, Any] = {}
+        for key, value in obj.items():
+            clean = base = scrub_text(key) if isinstance(key, str) else key
+            # Two keys can redact to the same text; number them, never drop one.
+            n = 2
+            while clean in out or (clean != key and clean in obj):
+                clean = f"{base}#{n}"
+                n += 1
+            out[clean] = scrub_dict(value)
+        return out
     if isinstance(obj, list):
         return [scrub_dict(i) for i in obj]
     return obj
 
 
 
+_WITHHELD_ERROR = "[withheld: hidden-suite error text]"
+
+
+def _names_graded_key(text: str) -> bool:
+    """Does unparseable JSON text name an answer key? Its value cannot be removed."""
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
+    return any(f'"{key}"' in text for key in GRADED_KEYS | _REPO_SUITE_MARKERS)
+
+
 def withhold_graded_keys(
-    obj: Any, found: set[str] | None = None, in_metadata: bool = False
+    obj: Any, found: set[str] | None = None, in_metadata: bool = False,
+    in_suite_report: bool = False,
 ) -> Any:
     """Drop answer-key keys at every depth. Returns the reduced object.
 
@@ -388,24 +413,35 @@ def withhold_graded_keys(
     """
     if isinstance(obj, dict):
         out: dict[str, Any] = {}
-        # A repo-suite execution report carries the hidden pytest tail (test
-        # names, assertion text) in `output_tail`; it is replaced by its length.
+        # A repo-suite execution report can quote hidden test names and assertion
+        # text in its output tail and error strings; each is replaced by its length.
         repo_suite = bool(_REPO_SUITE_MARKERS & obj.keys())
+        # The validator copies `execution.error` into the report's own `errors`, and
+        # `revalidate` keeps older copies in `errors_was`, so in a report on a
+        # repo suite every entry is withheld rather than matched.
+        execution = obj.get("execution")
+        in_suite_report = in_suite_report or (
+            isinstance(execution, dict) and bool(_REPO_SUITE_MARKERS & execution.keys()))
         for key, value in obj.items():
-            if repo_suite and key == "output_tail" and isinstance(value, str):
+            if repo_suite and key in _REPO_SUITE_TEXT_KEYS and isinstance(value, str):
                 if found is not None:
                     found.add(key)
-                out["output_tail_withheld"] = {"chars": len(value)}
+                out[f"{key}_withheld"] = {"chars": len(value)}
+                continue
+            if in_suite_report and key in ("errors", "errors_was") and isinstance(value, list):
+                if value and found is not None:
+                    found.add(key)
+                out[key] = [_WITHHELD_ERROR] * len(value)
                 continue
             nested = in_metadata or key == "metadata"
             if key in GRADED_KEYS or (nested and key in GRADED_METADATA_KEYS):
                 if found is not None:
                     found.add(key)
                 continue
-            out[key] = withhold_graded_keys(value, found, nested)
+            out[key] = withhold_graded_keys(value, found, nested, in_suite_report)
         return out
     if isinstance(obj, list):
-        return [withhold_graded_keys(item, found, in_metadata) for item in obj]
+        return [withhold_graded_keys(item, found, in_metadata, in_suite_report) for item in obj]
     return obj
 
 
@@ -478,7 +514,11 @@ def _scrub_file(src: Path, dst: Path) -> dict[str, Any]:
         _remove_output(dst)
         raise _BlockedPublicationFile("text content could not be safely scrubbed") from exc
 
-    return _write_scrubbed_text(text, src.suffix.lower(), dst)
+    try:
+        return _write_scrubbed_text(text, src.suffix.lower(), dst)
+    except (ValueError, RecursionError) as exc:
+        _remove_output(dst)
+        raise _BlockedPublicationFile("text content could not be safely scrubbed") from exc
 
 
 def _write_scrubbed_text(text: str, suffix: str, dst: Path) -> dict[str, Any]:
@@ -492,7 +532,11 @@ def _write_scrubbed_text(text: str, suffix: str, dst: Path) -> dict[str, Any]:
             try:
                 data = json.loads(line)
             except json.JSONDecodeError:
-                out_lines.append(scrub_text(line))
+                if _names_graded_key(line):
+                    found.add("unparseable_line")
+                    out_lines.append(json.dumps({"line_withheld": {"chars": len(line)}}))
+                else:
+                    out_lines.append(scrub_text(line))
             else:
                 prepared, stripped = _prepare_event(data, found)
                 call_bodies += int(stripped)
@@ -501,7 +545,11 @@ def _write_scrubbed_text(text: str, suffix: str, dst: Path) -> dict[str, Any]:
     elif suffix == ".json":
         try:
             data = json.loads(text)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
+            if _names_graded_key(text):
+                _remove_output(dst)
+                raise _BlockedPublicationFile(
+                    "unparseable JSON names an answer key that cannot be removed") from exc
             dst.write_text(scrub_text(text), encoding="utf-8")
         else:
             dst.write_text(
@@ -547,20 +595,32 @@ def _expand_artifact_zip(src: Path, out_root: Path) -> dict[str, Any] | None:
     """
     try:
         archive = zipfile.ZipFile(src)
-    except (zipfile.BadZipFile, OSError):
+    except (zipfile.BadZipFile, OSError, NotImplementedError, ValueError):
         return None
     expanded: list[str] = []
     withheld_members: list[dict[str, str]] = []
     graded: set[str] = set()
     total = 0
     root = out_root.resolve()
+    # Case-folded and Unicode-normalised, so two members never share a file on a
+    # disk that treats their names as equal.
+    files: set[tuple[str, ...]] = set()
+    dirs: set[tuple[str, ...]] = set()
     with archive:
         infos = sorted((i for i in archive.infolist() if not i.is_dir()), key=lambda i: i.filename)
         for info in infos:
             name = info.filename
             reason = _member_block_reason(name, info)
-            if reason is None and name in expanded:
+            parts = tuple(
+                unicodedata.normalize("NFC", unicodedata.normalize("NFC", part).casefold())
+                for part in PurePosixPath(name.replace("\\", "/")).parts)
+            parents = {parts[:i] for i in range(1, len(parts))}
+            if reason is None and scrub_text(name) != name:
+                reason = "path carries text that must be redacted"
+            if reason is None and parts in files:
                 reason = "duplicate member name"
+            if reason is None and (parts in dirs or parents & files):
+                reason = "conflicts with another member path"
             if reason is None and len(expanded) >= ARTIFACT_MAX_MEMBERS:
                 reason = "member count cap exceeded"
             data = b""
@@ -570,7 +630,8 @@ def _expand_artifact_zip(src: Path, out_root: Path) -> dict[str, Any] | None:
                 try:
                     with archive.open(info) as fh:
                         data = fh.read(ARTIFACT_MEMBER_MAX_BYTES + 1)
-                except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError):
+                except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, ValueError,
+                        zlib.error, lzma.LZMAError):
                     reason = "member could not be read"
             if reason is None and len(data) > ARTIFACT_MEMBER_MAX_BYTES:
                 reason = "over the per-file size cap"
@@ -589,11 +650,27 @@ def _expand_artifact_zip(src: Path, out_root: Path) -> dict[str, Any] | None:
             dest = (out_root / name.replace("\\", "/")).resolve()
             if reason is None and (not dest.is_relative_to(root) or dest == root):
                 reason = "unsafe path"
+            found: dict[str, Any] = {}
+            if reason is None:
+                created = False
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    # Exclusive create: an existing path belongs to another member.
+                    dest.open("x").close()
+                    created = True
+                    found = _write_scrubbed_text(text, PurePosixPath(name).suffix.lower(), dest)
+                except (OSError, ValueError, RecursionError, _BlockedPublicationFile):
+                    # The model chose this name and content; one bad member must
+                    # not stop the rest of the publication.
+                    if created:
+                        with contextlib.suppress(OSError):
+                            dest.unlink(missing_ok=True)
+                    reason = "member could not be scrubbed"
             if reason is not None:
                 withheld_members.append({"name": scrub_text(name)[:200], "reason": reason})
                 continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            found = _write_scrubbed_text(text, PurePosixPath(name).suffix.lower(), dest)
+            files.add(parts)
+            dirs |= parents
             graded.update(found.get("graded_keys", []))
             expanded.append(name)
             total += len(data)

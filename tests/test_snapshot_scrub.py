@@ -14,7 +14,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from orchestral.privacy import scrub_all, withhold_graded_keys
+from orchestral.privacy import _names_graded_key, scrub_all, withhold_graded_keys
 from orchestral.storage import RunStore
 from orchestral.web import snapshot
 
@@ -161,6 +161,47 @@ class TestRepoSuiteReportIsScrubbed(unittest.TestCase):
     def test_non_repo_suite_output_tail_is_untouched(self):
         plain = {"ok": True, "output_tail": "Ran 3 tests\nOK", "tests_run": 3}
         self.assertEqual(withhold_graded_keys(plain), plain)
+
+
+class TestRepoSuiteErrorTextIsWithheld(unittest.TestCase):
+    ERROR = f"ExceptionError: {HIDDEN_PATH} {ASSERT_TEXT}"
+
+    def test_error_text_and_its_copy_in_the_report_are_withheld(self):
+        report = {"errors": ["stale: " + self.ERROR, self.ERROR],
+                  "revalidated": {"errors_was": [self.ERROR], "score_was": 0.5}, "execution": {
+            "fail_to_pass": [], "error": self.ERROR, "member_results_error": self.ERROR,
+            "errors": 2}}
+        found: set[str] = set()
+        out = withhold_graded_keys(report, found)
+        self.assertNotIn(HIDDEN_STEM, json.dumps(out))
+        self.assertEqual(out["execution"]["error_withheld"], {"chars": len(self.ERROR)})
+        self.assertEqual(out["execution"]["errors"], 2)
+        self.assertEqual(len(out["errors"]), 2)
+        self.assertEqual(out["revalidated"]["score_was"], 0.5)
+        self.assertTrue({"error", "errors", "member_results_error"} <= found)
+
+    def test_error_text_outside_a_repo_suite_is_untouched(self):
+        plain = {"errors": ["boom"], "execution": {"error": "boom", "ok": False}}
+        self.assertEqual(withhold_graded_keys(plain), plain)
+
+    def test_escaped_answer_key_name_in_unparseable_json_is_recognised(self):
+        self.assertTrue(_names_graded_key('{"expecte\\u0064": "ANSWER"'))
+        self.assertFalse(_names_graded_key('{"note": "ANSWER"'))
+
+    def test_unparseable_json_naming_an_answer_key_is_not_published_as_text(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = Path(td) / "runs" / "r1"
+            run.mkdir(parents=True)
+            (run / "run.json").write_text("{}")
+            (run / "report.json").write_text('{"fail_to_pass": ["' + HIDDEN_STEM)
+            (run / "events.jsonl").write_text(
+                '{"type": "ok"}\n{"fail_to_pass": ["' + HIDDEN_STEM + "\n")
+            pub = Path(td) / "pub"
+            scrub_all(Path(td) / "runs", pub)
+            self.assertFalse((pub / "r1/report.json").exists())
+            self.assertEqual((pub / "r1/events.jsonl").read_text().splitlines()[0], '{"type": "ok"}')
+            for path in pub.rglob("*.json*"):
+                self.assertNotIn(HIDDEN_STEM, path.read_text())
 
 
 class TestScrubbedArtifactReachesMirror(unittest.TestCase):

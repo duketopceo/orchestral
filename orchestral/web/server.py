@@ -527,7 +527,7 @@ def make_handler(obs: Observatory) -> type[BaseHTTPRequestHandler]:
             as display content — the SPA sandboxes it in an iframe."""
             artifacts = sorted(run_dir.glob("artifact.*"))
             if not artifacts:
-                return self._json({"error": "no artifact"}, 404)
+                return self._expanded_member(run_dir, member)
             p = artifacts[0]
             if member is not None:
                 safe = _safe_member(member)
@@ -542,6 +542,19 @@ def make_handler(obs: Observatory) -> type[BaseHTTPRequestHandler]:
                 return self._send(body, 200, ctype, headers=self._ARTIFACT_HEADERS)
             ctype = _ARTIFACT_TYPES.get(p.suffix.lstrip(".").lower(), "application/octet-stream")
             self._send(p.read_bytes(), 200, ctype, headers=self._ARTIFACT_HEADERS)
+
+        def _expanded_member(self, run_dir: Path, member: str | None) -> None:
+            """Serve one file of a scrubbed run's `artifact/` directory."""
+            if member is None:
+                return self._json({"error": "no artifact"}, 404)
+            safe = _safe_member(member)
+            if safe is None:
+                return self._json({"error": "bad member"}, 400)
+            if safe not in {name for name, _ in state._artifact_dir_members(run_dir)}:
+                return self._json({"error": f"no member {safe}"}, 404)
+            ctype = _ARTIFACT_TYPES.get(safe.rsplit(".", 1)[-1].lower(), "text/plain; charset=utf-8")
+            self._send((run_dir / "artifact" / safe).read_bytes(), 200, ctype,
+                       headers=self._ARTIFACT_HEADERS)
 
         # -- POST ---------------------------------------------------------
 

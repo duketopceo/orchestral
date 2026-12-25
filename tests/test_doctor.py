@@ -8,8 +8,10 @@ import io
 import os
 import tempfile
 import time
+import tomllib
 import types
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +25,7 @@ from orchestral.doctor import (
     _env_checks,
     _key_check,
     _Result,
+    _sdk_check,
     read_egress_state,
     run_doctor,
     write_egress_cache,
@@ -94,6 +97,23 @@ class TestDoctorEnvChecks(unittest.TestCase):
             _env_checks(result)
         self.assertNotIn("SSL_CERT_FILE", {c.name for c in result.failed})
         self.assertFalse(result.failed)
+
+    def test_cube_extra_holds_the_sdk_to_v1(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        extras = tomllib.loads((root / "pyproject.toml").read_text())["project"][
+            "optional-dependencies"]
+        self.assertEqual(extras["cube"], ["e2b>=1.11,<2"])
+        self.assertEqual(extras["e2b"], ["e2b>=1.11,<3"])
+
+    def test_v2_sdk_on_cubesandbox_names_the_cube_extra(self) -> None:
+        with patch("orchestral.doctor._load_sdk", return_value=(object, object, object)), \
+                patch("importlib.metadata.version", return_value="2.68.0"):
+            result = _Result()
+            self.assertIsNone(_sdk_check(result, "cube.app"))
+            self.assertIn(".[cube]", result.failed[0].detail)
+            hosted = _Result()
+            self.assertIsNotNone(_sdk_check(hosted, "e2b.dev"))
+            self.assertFalse(hosted.failed)
 
     def test_doctor_exit_code(self) -> None:
         # No env + no probe request: every required env check fails -> 1.

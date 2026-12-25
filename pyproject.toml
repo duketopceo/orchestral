@@ -39,6 +39,10 @@ e2b = [
     # the v1 REST surface (v2 calls /v2/sandboxes, which it doesn't route).
     "e2b>=1.11,<3",
 ]
+# Self-hosted CubeSandbox: the same SDK held to v1, the only surface it serves.
+cube = [
+    "e2b>=1.11,<2",
+]
 shots = [
     "playwright>=1.40",
 ]

@@ -54,6 +54,27 @@ models:
 | `capabilities` | list[str] | Task types an executor worker may produce (e.g. `code`, `swe-patch`); required for `requires_executor` task pairing |
 | `requires_executor` | — | (task spec key, not model) — see [task-spec.md](task-spec.md) |
 
+### Example: a Pi agent worker
+
+```yaml
+models:
+  - slug: "agent/deepseek-v4.1-flash-pi"
+    name: "DeepSeek V4.1 Flash (Pi agent)"
+    role: worker
+    input_price_per_mtok: 0.15
+    output_price_per_mtok: 0.60
+    retry_limit: 0
+    metadata:
+      executor: pi
+      executor_model: deepseek/deepseek-v4.1-flash
+      capabilities: [code, swe-patch]
+```
+
+It pairs only with tasks that declare `metadata.requires_executor`, and no
+bundled task does. Keep it in a separate `--models-dir`: in `models/` it would
+sort first and become the preselected worker in the launch forms, where every
+ordinary task rejects it.
+
 ## The `~` prefix — two meanings
 
 A leading `~` on a slug **disables a model entry** — `load_models()` skips

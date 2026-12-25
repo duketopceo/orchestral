@@ -12,6 +12,10 @@ output at a fraction of the cost?
 Last updated: 2026-12-19. The program index preserves the older workstreams
 and records current priorities and open questions.
 
+What runs where, and how to check it, is in [`docs/infra.md`](docs/infra.md).
+Open questions that are not roadmap units live in the
+[issue tracker](https://github.com/duketopceo/orchestral/issues).
+
 ## Shipped
 
 - [x] Core harness: YAML specs, plan → delegate → assemble, per-pair scoring and cost metering.
@@ -33,7 +37,7 @@ and records current priorities and open questions.
 
 - [ ] **Make comparisons reproducible:** pin and record serving providers ([#179](https://github.com/duketopceo/orchestral/issues/179)). Label earlier unpinned comparisons accordingly rather than attributing every difference to the model. Assess the draft judge-resampling plan to measure disagreement; repeated verdicts are not proof of truth.
 - [ ] **Run focused, capped model studies:** verify current routes and prices, then smoke Particle-1 ([#202](https://github.com/duketopceo/orchestral/issues/202)) and Liquid decision models ([#199](https://github.com/duketopceo/orchestral/issues/199)). Scope the small Liquid text worker to suitable tasks ([#203](https://github.com/duketopceo/orchestral/issues/203)); verify Qwen routes ([#205](https://github.com/duketopceo/orchestral/issues/205)). Carbon remains gated on verified access and model ID ([#204](https://github.com/duketopceo/orchestral/issues/204)).
-- [ ] **Publish evidence:** write up completed studies with failure, provider, and uncertainty caveats; publish scrubbed examples for v1.0 ([#5](https://github.com/duketopceo/orchestral/issues/5)). The hosted observatory is Access-gated and is not itself a public example.
+- [ ] **Publish evidence:** write up completed studies with failure, provider, and uncertainty caveats; example results are in the README as of v1.0.0 ([#5](https://github.com/duketopceo/orchestral/issues/5)). The hosted observatory is Access-gated and is not itself a public example.
 - [ ] **Operate the hosted mirror:** install the merged harness on publishing runners and configure opt-in sync as described in `docs/hosted-observatory.md`. Investigate missing run directories before attempting artifact recovery. The paid GitHub eval workflow does not publish to the mirror.
 - [ ] **Reconcile older experiments and task calibration:** check the current Jev A/B ledger before resuming; calibrate v3 task difficulty and repair missing fixtures as needed. Run paid evaluations only with a defined cap.
 - [ ] **Observatory UI/UX pass:** execute the audit and composition/story-card polish plan (`docs/plans/2026-11-23-001-feat-observatory-ui-ux-plan.md`).
@@ -55,7 +59,7 @@ Summary of active and historical workstreams from [`docs/plans/2026-10-05-001-do
 | U1: Jev A/B experiment + writeup | Pending | Driver exists; reconcile current coverage and spend ledger before resuming (`2026-09-30-001`) |
 | U2: The Score redesign — residual units | In progress | 22/23 units merged (#148, #149, #154); only U22 launch video remains |
 | U3: Post-merge consolidation — residual 4f tier | In progress | Units 1–3, 4a–4e merged (#159–#164); Inspect export (#166), telemetry (#167), Pareto (#168), METR fit (#169) shipped |
-| U4: Baseline findings writeup + published artifact | Pending | Seed from completed studies #200 and #201; public scrubbed examples tracked in #5 |
+| U4: Baseline findings writeup + published artifact | Pending | Seed from completed studies #200 and #201; example results shipped in the README with v1.0.0 (#5) |
 | U5: v3 task curation + calibration | In progress | 9 real-repo tasks landed; calibration runs and difficulty-band reassignment remain |
 | U6: Gemini 4 Argon eval slot | Done | Argon in `models/default.yaml`; wide comparison #200 and bakeoff #201 closed |
 | U7: Launch video (Score U22) | Blocked | Awaiting Remotion home, music license, and spend approval |

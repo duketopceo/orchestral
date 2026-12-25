@@ -1,7 +1,7 @@
 /* The shell: sprite, capability pruning, nav state, the More sheet, the
    palette mount and the polite live region. Everything here wraps markup that
    already exists in app.html, so the page is usable before any of it runs. */
-import { can } from "./data.js";
+import { can, isPublicScorecard } from "./data.js";
 import { closeDialog, initDialog, openDialog } from "./components/dialog.js";
 import { initPalette, openPalette } from "./palette.js";
 
@@ -21,6 +21,16 @@ async function loadSprite() {
 export function pruneByCapability() {
   for (const el of document.querySelectorAll("[data-needs]")) {
     if (!can(el.dataset.needs)) el.remove();
+  }
+  if (isPublicScorecard()) {
+    for (const el of document.querySelectorAll("[data-local-only]")) el.remove();
+    const live = document.getElementById("rail-live");
+    if (live) live.remove();
+    const sheetLinks = document.querySelectorAll("#more-sheet .sheet-nav a[data-route]");
+    if (sheetLinks.length === 0) {
+      const moreOpen = document.getElementById("more-open");
+      if (moreOpen) moreOpen.remove();
+    }
   }
 }
 

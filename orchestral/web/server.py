@@ -672,6 +672,7 @@ def make_handler(obs: Observatory) -> type[BaseHTTPRequestHandler]:
                 obs.store, kind, target,
                 group=form.get("group") or None,
                 lens=form.get("lens") or "overall",
+                groups_file=obs.groups_file,
             )
             writer = (form.get("model") or "").strip()
             if writer and _provider_ready(writer) and form.get("confirm_spend") != "1":

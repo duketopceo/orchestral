@@ -32,6 +32,7 @@ Open questions that are not roadmap units live in the
 - [x] Sandbox egress check: `doctor` proves sandbox egress closed before oracle runs (#223).
 - [x] Reproducible dated model roster with standard-tier pins (#224).
 - [x] Stats output tokens per pass and cost basis reporting (#225).
+- [x] **v2 backend & public scorecard foundations** (`docs/plans/2026-12-23-001-feat-orchestral-v2-backend-and-public-scorecard-plan.md`): fixed 10-task `v2-core-10` suite, fail-closed sandbox preflight, Pi Agent (`pi`) worker adapter, official `openrouter` SDK seam + Broadcast trace metadata, OpenRouter Broadcast OTLP webhook → Cloudflare D1/R2, trimmed public scorecard UI + `PUBLIC_MODE` Worker boundary, `export --format public-snapshot`, and deterministic Wrapped SVG showcase cards (`scripts/render-showcase-cards.py`).
 
 ## Next (priority order)
 

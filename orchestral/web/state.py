@@ -29,6 +29,7 @@ from orchestral.calibrate import calibration_status
 from orchestral.config import (
     ConfigError,
     find_task,
+    load_group_tasks,
     load_models,
     load_task,
     load_yaml,
@@ -362,6 +363,21 @@ def _runs_for_group(store: RunStore, group: str | None) -> list[Any]:
     return store.list_runs(run_group=group)
 
 
+def _suite_scope(metas: list[Any], group: str | None,
+                 groups_file: Path | str | None) -> tuple[list[Any], tuple[str, ...] | None]:
+    """Apply a group's fixed task list, if it declares one: ``(runs, required)``.
+
+    Every surface that ranks a group goes through here, so a card and the
+    leaderboard cannot disagree about which pairings covered the suite."""
+    if not group:
+        return metas, None
+    required = load_group_tasks(groups_file or "groups.yaml").get(group)
+    if not required:
+        return metas, None
+    wanted = frozenset(required)
+    return [m for m in metas if m.task_id in wanted], required
+
+
 def _pair_brief(p: Any) -> dict[str, Any]:
     return {"orchestrator": p.orchestrator, "worker": p.worker,
             "pass_rate": p.pass_rate, "cost_per_pass": p.cost_per_pass,
@@ -369,7 +385,8 @@ def _pair_brief(p: Any) -> dict[str, Any]:
 
 
 def thread_context(store: RunStore, kind: str, target: str,
-                   group: str | None = None, lens: str = "overall") -> dict[str, Any]:
+                   group: str | None = None, lens: str = "overall",
+                   groups_file: Path | str | None = None) -> dict[str, Any]:
     """Leaderboard framing for a publish thread: where the card's subject
     sits among its peers — rank, immediate neighbors, and cost standing.
 
@@ -394,9 +411,10 @@ def thread_context(store: RunStore, kind: str, target: str,
         if meta is not None:
             orch, worker = meta.orchestrator, meta.worker
             scope = scope or meta.run_group
-    metas = _runs_for_group(store, scope)
+    metas, required = _suite_scope(_runs_for_group(store, scope), scope, groups_file)
     unmetered = store.unmetered_workers()
-    board = [p for p in pairing_leaderboard(metas, unmetered_workers=unmetered)
+    board = [p for p in pairing_leaderboard(metas, unmetered_workers=unmetered,
+                                            required_tasks=required)
              if not p.holdout_only]
     lens_rows = _lens_payloads(board)
     requested = lens if lens in CARD_LENS_IDS else "overall"
@@ -1641,11 +1659,14 @@ def auto_group_label(group: str) -> str:
 
 
 def groups_payload(
-    store: RunStore, groups_file: Path | str | None = None
+    store: RunStore, groups_file: Path | str | None = None,
+    metas: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """One summary row per run_group — the unit comparisons happen on."""
+    """One summary row per run_group — the unit comparisons happen on.
+
+    ``metas`` summarizes just those runs instead of the whole store."""
     groups: dict[str, dict[str, Any]] = {}
-    for r in store.list_runs(limit=None):
+    for r in store.list_runs(limit=None) if metas is None else metas:
         g = groups.setdefault(r.run_group or "(ungrouped)", {
             "group": r.run_group or "(ungrouped)",
             "runs": 0, "finished": 0, "evidence": 0, "passed": 0, "cost_usd": 0.0,
@@ -1898,9 +1919,14 @@ def pairings_payload(
     """Heavy leaderboard data: per-pairing stats with honest uncertainty,
     per-task-type strength/weakness, the dominant failure class, the groups
     each pairing appears in, and an orchestrator×worker matrix."""
-    metas = _runs_for_group(store, group)
-    rows = pairing_leaderboard(metas, unmetered_workers=store.unmetered_workers(),
-                               bootstrap=500)
+    groups_file = (Path(tasks_dir).parent / "groups.yaml") if tasks_dir else Path("groups.yaml")
+    metas, required_tasks = _suite_scope(_runs_for_group(store, group), group, groups_file)
+    rows = pairing_leaderboard(
+        metas,
+        unmetered_workers=store.unmetered_workers(),
+        bootstrap=500,
+        required_tasks=required_tasks,
+    )
     bt = bradley_terry(stored_battles(metas))
     types = _task_types(store, tasks_dir)
     task_minutes = {
@@ -1945,7 +1971,7 @@ def pairings_payload(
             "best_type": best[0] if best else None,
             "worst_type": worst[0] if worst else None,
             "why": _pairing_why(r, best, worst, top_failure),
-            "low_n_best": is_low_n_best(r.evidence),
+            "low_n_best": is_low_n_best(r.evidence) or r.low_sample,
             "horizon": horizon_fit([
                 (task_minutes[m.task_id], bool(m.passes))
                 for m in cell
@@ -2869,7 +2895,7 @@ def card_payload(
         if "|" not in target:
             return None
         orch, worker = target.split("|", 1)
-        scope_metas = _runs_for_group(store, group)
+        scope_metas, required = _suite_scope(_runs_for_group(store, group), group, groups_file)
         metas = [m for m in scope_metas if m.orchestrator == orch and m.worker == worker]
         cell = [m for m in metas if m.orchestrator == orch and m.worker == worker]
         if not cell:
@@ -2992,14 +3018,15 @@ def card_payload(
             payload,
             cell,
             lens=lens,
-            peer_rows=pairing_leaderboard(scope_metas, unmetered_workers=store.unmetered_workers()),
+            peer_rows=pairing_leaderboard(scope_metas, unmetered_workers=store.unmetered_workers(),
+                                          required_tasks=required),
             tasks_meta=_task_meta(store, tasks_dir),
         )
     if kind == "group":
-        g = next((x for x in groups_payload(store, groups_file) if x["group"] == target), None)
+        metas, required = _suite_scope(_runs_for_group(store, target), target, groups_file)
+        g = next((x for x in groups_payload(store, groups_file, metas) if x["group"] == target), None)
         if g is None:
             return None
-        metas = _runs_for_group(store, target)
         cells = aggregate(metas)
         pairings = sorted({(c.orchestrator, c.worker) for c in cells})
         tmeta = _task_meta(store, tasks_dir)
@@ -3129,7 +3156,8 @@ def card_payload(
             payload,
             metas,
             lens=lens,
-            peer_rows=pairing_leaderboard(metas, unmetered_workers=store.unmetered_workers()),
+            peer_rows=pairing_leaderboard(metas, unmetered_workers=store.unmetered_workers(),
+                                          required_tasks=required),
             tasks_meta=tmeta,
         )
     if kind == "run":

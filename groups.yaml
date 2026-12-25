@@ -38,3 +38,17 @@ groups:
   v2-probe:
     label: v2 wave-A probe
     description: Coverage probe — small task slice across candidate orchestrator×worker pairings to select the wave-B matrix.
+  v2-core-10:
+    label: v2 core 10-task suite
+    description: Locked 10-task pinned real-repo suite (6 v3 bugfix/feature-gap + 4 v4-wide WANDR-shaped decomposition tasks). Complete 10/10 coverage is required for v2 leaderboard eligibility; legacy v1 runs stay archived separately.
+    tasks:
+      - v3-boltons-barrellist-delete
+      - v3-boltons-deep-merge
+      - v3-boltons-jsonl-seek
+      - v3-boltons-parseqsl-encoding
+      - v3-mi-chunked-by
+      - v3-mi-runs-of
+      - v4-wide-boltons-helpers
+      - v4-wide-boltons-validate
+      - v4-wide-mi-codecs
+      - v4-wide-mi-filters

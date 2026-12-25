@@ -162,6 +162,63 @@ Provisioned resource IDs and the Access policy correction live in
 `infra/cloudflare/resources.md`. The plan doc is
 `docs/plans/2026-10-02-001-feat-cloudflare-hosted-observatory-plan.md`.
 
+## OpenRouter Broadcast webhook (D1 + R2)
+
+To capture provider-side generation, token, cost, and latency spans without
+Datadog SaaS, point OpenRouter Broadcast's generic Webhook destination at this
+Worker:
+
+1. Set the dedicated webhook secret on the Worker:
+   ```bash
+   cd infra/cloudflare/observatory
+   wrangler secret put OPENROUTER_BROADCAST_SECRET
+   wrangler d1 execute orchestral-runs --file schema.sql --remote
+   ```
+2. In OpenRouter **Settings -> Observability -> Broadcast**, enable a **Webhook**
+   destination:
+   - URL: `https://obs.shippedit.dev/ingest/openrouter-broadcast`
+   - Header: `Authorization: Bearer <OPENROUTER_BROADCAST_SECRET>` (or
+     `X-Webhook-Signature: <OPENROUTER_BROADCAST_SECRET>`)
+   Cloudflare Access gates the whole domain, so OpenRouter also needs an Access
+   bypass for exactly `/ingest/openrouter-broadcast`. The Worker's own secret
+   check is then the only gate on that path. Never bypass `/ingest/*`.
+3. The Worker keeps only an allowlist of columns (ids, model, provider, tokens,
+   cost, latency). It archives those rows to R2
+   (`broadcast/YYYY-MM-DD/<uuid>.json`) and upserts them into D1
+   `openrouter_broadcast_spans`. Prompt and completion text is never stored.
+4. Reconcile provider-reported spend against harness `calls`. Each side is
+   summed before the join, so rows are not multiplied. OpenRouter repeats a
+   generation's cost on its other spans, so each generation is read once:
+   ```sql
+   WITH c AS (
+     SELECT run_id, SUM(cost_usd) AS cost FROM calls GROUP BY run_id
+   ), b AS (
+     SELECT run_id, SUM(cost) AS cost, COUNT(*) AS generations
+     FROM (
+       SELECT run_id, generation_id, MAX(cost_usd) AS cost
+       FROM openrouter_broadcast_spans
+       WHERE generation_id IS NOT NULL
+       GROUP BY run_id, generation_id
+     ) GROUP BY run_id
+   )
+   SELECT c.run_id,
+     ROUND(c.cost, 6) AS harness_cost_usd,
+     ROUND(b.cost, 6) AS broadcast_cost_usd,
+     COALESCE(b.generations, 0) AS broadcast_generations
+   FROM c LEFT JOIN b ON b.run_id = c.run_id
+   WHERE ABS(COALESCE(b.cost, 0) - COALESCE(c.cost, 0)) > 0.001;
+   ```
+
+## Before turning on public mode
+
+`PUBLIC_MODE = "1"` limits the Worker to the scorecard and card payloads and
+blanks the operator's flags and notes. It is off. Fix these first:
+
+- The command palette, keyboard shortcuts and card "Inspect" links still point
+  at Runs, Compare, Experiments and Models, which public mode does not serve.
+- A pairing card opened from a group's leaderboard shows all-runs numbers,
+  because hosted card payloads are not stored per group.
+
 ## What the hosted build cannot do
 
 Launch runs, start threads, flag stories, cancel jobs, estimate cost,

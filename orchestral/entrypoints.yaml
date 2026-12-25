@@ -466,6 +466,9 @@ entry_points:
 - name: scripts/render-readme-assets.py
   kind: main_guard
   via: if __name__ == "__main__"
+- name: scripts/render-showcase-cards.py
+  kind: main_guard
+  via: if __name__ == "__main__"
 - name: scripts/serve_laya.py
   kind: main_guard
   via: if __name__ == "__main__"

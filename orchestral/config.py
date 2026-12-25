@@ -216,6 +216,27 @@ def load_task(path: Path | str) -> TaskSpec:
     return task
 
 
+V2_CORE_SUITE = "v2-core-10"
+
+
+def _validate_group_tasks(path: Path, name: str, raw_tasks: Any) -> tuple[str, ...]:
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        raise ConfigError(f"{path}: group '{name}' tasks must be a non-empty list of strings")
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw_tasks:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError(
+                f"{path}: group '{name}' tasks entries must be non-empty strings, got {item!r}"
+            )
+        task_id = item.strip()
+        if task_id in seen:
+            raise ConfigError(f"{path}: group '{name}' tasks contains duplicate id '{task_id}'")
+        seen.add(task_id)
+        out.append(task_id)
+    return tuple(out)
+
+
 def load_groups(path: Path | str = "groups.yaml") -> dict[str, dict[str, str]]:
     """Run-group display metadata — ``{group_name: {label, description}}``.
 
@@ -234,9 +255,32 @@ def load_groups(path: Path | str = "groups.yaml") -> dict[str, dict[str, str]]:
     for name, meta in (data.get("groups") or {}).items():
         if not isinstance(meta, dict):
             raise ConfigError(f"{p}: group '{name}' must be a mapping")
+        if "tasks" in meta:
+            _validate_group_tasks(p, str(name), meta["tasks"])
         out[str(name)] = {
             k: str(v) for k, v in meta.items() if k in ("label", "description")
         }
+    return out
+
+
+def load_group_tasks(path: Path | str = "groups.yaml") -> dict[str, tuple[str, ...]]:
+    """Return ``{group_name: tuple(task_ids)}`` for groups declaring a ``tasks:`` list.
+
+    Missing file yields an empty map so cloned repos without ``groups.yaml``
+    continue to load cleanly. Malformed ``tasks:`` entries fail closed.
+    """
+    p = Path(path)
+    if not p.exists():
+        return {}
+    data = load_yaml(p)
+    if not isinstance(data, dict):
+        raise ConfigError(f"{p} must be a YAML mapping")
+    out: dict[str, tuple[str, ...]] = {}
+    for name, meta in (data.get("groups") or {}).items():
+        if not isinstance(meta, dict):
+            raise ConfigError(f"{p}: group '{name}' must be a mapping")
+        if "tasks" in meta:
+            out[str(name)] = _validate_group_tasks(p, str(name), meta["tasks"])
     return out
 
 

@@ -11,10 +11,11 @@ import csv
 import io
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from orchestral.config import V2_CORE_SUITE
 from orchestral.stats import PairingAggregate
-from orchestral.storage import RunMeta
+from orchestral.storage import RunMeta, RunStore
 
 _RUN_FIELDS = (
     "run_id", "started_at", "finished_at", "status", "task_id",
@@ -30,6 +31,134 @@ _PAIRING_FIELDS = (
     "cost_median", "cost_total",
     "duration_median_ms", "failure_rate", "cost_per_pass", "low_sample",
 )
+
+PUBLIC_FORBIDDEN_FIELDS = frozenset({
+    "judge_reasoning",
+    "description",
+    "description_by",
+    "description_model",
+    "input_json",
+    "output_json",
+    "run_dir",
+    "call_previews",
+})
+
+_PUBLIC_ROW_FIELDS = (
+    "orchestrator", "worker", "runs", "finished", "passed", "evidence",
+    "tasks_covered", "pass_rate", "macro_pass_rate", "macro_pass_rate_ci",
+    "cost_median", "cost_total", "cost_per_pass", "failure_rate", "failures",
+    "low_sample", "low_n_best", "on_frontier", "top_failure",
+)
+
+
+def build_public_snapshot(
+    store: RunStore,
+    *,
+    tasks_dir: Path | str = "tasks",
+    group: str = V2_CORE_SUITE,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build scrubbed ``(v2_leaderboard, v2_cards)`` dicts from ``state.py``.
+
+    Drops holdout-only pairings and model-authored fields so open in-repo
+    snapshots match the public scorecard's exact eligibility predicate and
+    all-runs cost basis (see docs/solutions/publish-surface-evidence-contract.md).
+    """
+    from orchestral.web.snapshot import PublishedStore
+    from orchestral.web.state import pairings_payload
+
+    class _RealRuns(PublishedStore):
+        """Published runs minus dry runs: a dry run is not a benchmark run."""
+
+        def list_runs(self, *args: Any, limit: int | None = None, **kwargs: Any) -> list[Any]:
+            rows = [m for m in super().list_runs(*args, **kwargs) if not m.dry_run]
+            return rows if limit is None else rows[:limit]
+
+    payload = pairings_payload(cast(RunStore, _RealRuns(store)), tasks_dir=tasks_dir, group=group)
+    raw_rows: list[dict[str, Any]] = [
+        r for r in payload.get("rows", []) if not r.get("holdout_only")
+    ]
+    rows: list[dict[str, Any]] = [
+        {field: r.get(field) for field in _PUBLIC_ROW_FIELDS}
+        for r in raw_rows
+    ]
+    by_pair = {(r["orchestrator"], r["worker"]): r for r in rows}
+
+    failures_by_reason: dict[str, int] = {}
+    for r in rows:
+        for reason, count in (r.get("failures") or {}).items():
+            failures_by_reason[str(reason)] = failures_by_reason.get(str(reason), 0) + int(count)
+
+    eligible_rows = [r for r in rows if not r.get("low_sample") and not r.get("low_n_best")]
+    totals = {
+        "runs": sum(int(r.get("runs") or 0) for r in rows),
+        "finished": sum(int(r.get("finished") or 0) for r in rows),
+        "passed": sum(int(r.get("passed") or 0) for r in rows),
+        "cost_total_usd": round(sum(float(r.get("cost_total") or 0.0) for r in rows), 6),
+        "pairings": len(rows),
+        "eligible_pairings": len(eligible_rows),
+        "failures_by_reason": dict(sorted(failures_by_reason.items(), key=lambda kv: (-kv[1], kv[0]))),
+    }
+
+    leaderboard: dict[str, Any] = {
+        "schema_version": 2,
+        "suite": group,
+        "totals": totals,
+        "rows": rows,
+    }
+
+    lenses_out: list[dict[str, Any]] = []
+    for lens in payload.get("lenses", []):
+        winner = lens.get("winner")
+        winner_entry: dict[str, Any] | None = None
+        if isinstance(winner, dict):
+            w_row = by_pair.get((winner.get("orchestrator"), winner.get("worker")))
+            if w_row is not None:
+                winner_entry = {
+                    "orchestrator": w_row["orchestrator"],
+                    "worker": w_row["worker"],
+                    "runs": w_row["runs"],
+                    "finished": w_row["finished"],
+                    "passed": w_row["passed"],
+                    "tasks_covered": w_row["tasks_covered"],
+                    "pass_rate": w_row["pass_rate"],
+                    "macro_pass_rate": w_row["macro_pass_rate"],
+                    "cost_total": w_row["cost_total"],
+                    "cost_per_pass": w_row["cost_per_pass"],
+                    "low_sample": w_row["low_sample"],
+                }
+        lenses_out.append({
+            "id": lens.get("id"),
+            "label": lens.get("label"),
+            "eligible_count": len(lens.get("ranking") or []),
+            "winner": winner_entry,
+        })
+
+    cards: dict[str, Any] = {
+        "schema_version": 2,
+        "suite": group,
+        "eligible_count": len(eligible_rows),
+        "totals": totals,
+        "lenses": lenses_out,
+    }
+    return leaderboard, cards
+
+
+def write_public_snapshot(
+    store: RunStore,
+    out_dir: Path | str,
+    *,
+    tasks_dir: Path | str = "tasks",
+    group: str = V2_CORE_SUITE,
+) -> tuple[Path, Path]:
+    """Write deterministic scrubbed ``v2-leaderboard.json`` and ``v2-cards.json``."""
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    leaderboard, cards = build_public_snapshot(store, tasks_dir=tasks_dir, group=group)
+    lb_path = target_dir / "v2-leaderboard.json"
+    cards_path = target_dir / "v2-cards.json"
+    lb_path.write_text(json.dumps(leaderboard, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    cards_path.write_text(json.dumps(cards, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return lb_path, cards_path
 
 
 def runs_csv(runs: list[RunMeta]) -> str:

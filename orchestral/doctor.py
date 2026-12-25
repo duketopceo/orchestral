@@ -374,6 +374,25 @@ def _key_check(result: _Result, transport: httpx.BaseTransport | None = None) ->
     result.add("OpenRouter key", True, detail)
 
 
+def check_isolated_sandbox_ready(*, probe: bool = False) -> tuple[bool, list[str]]:
+    """Silent, unit-testable preflight check for the isolated code runtime.
+
+    Returns ``(ok, failure_reasons)`` without printing. When ``probe=True`` and
+    env/SDK checks pass, executes a real create/exec/destroy probe through
+    ``cubeexec.run_unittest_suite``.
+    """
+    result = _Result()
+    env = _env_checks(result)
+    loaded = _sdk_check(result, env["domain"])
+    if probe:
+        if loaded is not None and env["domain"] and env["key"]:
+            _probe_check(result)
+        else:
+            result.add("sandbox probe", False, "skipped — earlier checks failed")
+    reasons = [f"{c.name}: {c.detail}" for c in result.failed]
+    return (len(reasons) == 0, reasons)
+
+
 def run_doctor(
     *, probe: bool = True, egress: bool = True, runs_dir: str | Path = "runs"
 ) -> int:

@@ -56,6 +56,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import hashlib
+import json
 import os
 import queue
 import re
@@ -67,7 +68,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -132,6 +133,7 @@ class AgentAdapter:
     name: str
     binary: str
     env_keys: tuple[str, ...] = ()
+    env_map: dict[str, str] = field(default_factory=dict)
     config_env: dict[str, str] = field(default_factory=dict)
     prompt_via: str = "argv"
     version_argv: tuple[str, ...] = ("--version",)
@@ -140,6 +142,10 @@ class AgentAdapter:
     # free tool) — calls land as pricing_source="unmetered", cost $0, and
     # the pairing gets no cost_per_pass advantage downstream
     unmetered: bool = False
+    # the CLI picks its own default model unless told, so a launch without
+    # worker metadata `executor_model` is refused rather than misattributed
+    requires_model: bool = False
+    model: str = ""
 
     def run_argv(self, binary_path: str, prompt: str) -> list[str]:
         """Argv for one attempt. `prompt` is empty when prompt_via is stdin."""
@@ -165,6 +171,47 @@ class _OpencodeAdapter(AgentAdapter):
         return argv
 
 
+class _PiAdapter(AgentAdapter):
+    """Adapter for @earendil-works/pi-coding-agent (`pi`)."""
+
+    def run_argv(self, binary_path: str, prompt: str) -> list[str]:
+        argv = [
+            binary_path, "--mode", "json", "--no-session", "--offline",
+            "--no-context-files", "--no-approve", "--no-extensions",
+            "--no-skills", "--no-prompt-templates",
+        ]
+        if self.model:
+            argv += ["--provider", "openrouter", "--model", self.model]
+        argv.append("--print")
+        if self.prompt_via == "argv":
+            # after `--` a leading dash is text; pi still reads a leading `@`
+            # as a file to include, so keep it off the first column
+            argv += ["--", f" {prompt}" if prompt.startswith("@") else prompt]
+        return argv
+
+    def parse_usage(self, transcript: str) -> dict[str, Any] | None:
+        """Sum usage over finished assistant messages in pi's JSON event stream.
+
+        Only `message_end` counts: `message_update` repeats cumulative usage,
+        and tool output may contain look-alike fields."""
+        in_tok = out_tok = 0
+        usd = 0.0
+        for line in transcript.splitlines():
+            try:
+                event = json.loads(line)
+                if event["type"] != "message_end" or event["message"]["role"] != "assistant":
+                    continue
+                usage = event["message"]["usage"]
+                in_tok += sum(int(usage.get(k) or 0) for k in ("input", "cacheRead", "cacheWrite"))
+                out_tok += int(usage.get("output") or 0)
+                usd += float((usage.get("cost") or {}).get("total") or 0.0)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        if not (in_tok or out_tok):
+            return None
+        return {"input_tokens": in_tok, "output_tokens": out_tok, "usd": usd}
+
+
 ADAPTERS: dict[str, AgentAdapter] = {
     "opencode": _OpencodeAdapter(
         name="opencode",
@@ -177,6 +224,15 @@ ADAPTERS: dict[str, AgentAdapter] = {
         },
         prompt_via="argv",
         install_hint="npm i -g opencode-ai  (see https://opencode.ai)",
+    ),
+    "pi": _PiAdapter(
+        name="pi",
+        binary="pi",
+        env_keys=("ORCHESTRAL_AGENT_API_KEY",),
+        env_map={"ORCHESTRAL_AGENT_API_KEY": "OPENROUTER_API_KEY"},
+        prompt_via="argv",
+        requires_model=True,
+        install_hint="npm i -g @earendil-works/pi-coding-agent  (see https://pi.dev)",
     ),
 }
 
@@ -363,6 +419,14 @@ def launch_gate(
             f"worker {worker.slug} declares unknown executor adapter {name!r} "
             f"(registered: {', '.join(sorted(ADAPTERS))})"
         )
+    if adapter.requires_model:
+        model = str((worker.metadata or {}).get("executor_model") or "").strip()
+        if not model:
+            raise ExecutorPreflightError(
+                f"worker {worker.slug} uses executor {name!r}, which needs "
+                "metadata.executor_model (an OpenRouter model slug)"
+            )
+        adapter = replace(adapter, model=model)
     if probe:
         check_ready(adapter)
     return adapter
@@ -386,6 +450,10 @@ def _minimal_env(adapter: AgentAdapter, workspace: Path) -> dict[str, str]:
         value = os.environ.get(key)
         if value:
             env[key] = value
+    for src, dst in adapter.env_map.items():
+        value = os.environ.get(src)
+        if value:
+            env[dst] = value
     return env
 
 
@@ -966,6 +1034,9 @@ def run_attempt(
         # transcript is never the one artifact published unscrubbed
         transcript_text, transcript_redactions = redact_secrets(
             raw_transcript.decode("utf-8", errors="replace"), declared)
+        # before scrub_text: a long cost decimal looks like a phone number to
+        # it, and a mangled line would silently drop that call's spend
+        usage = adapter.parse_usage(transcript_text)
         transcript_text = scrub_text(transcript_text)
         # fingerprint what is actually written to evidence, not the raw input
         transcript_sha = hashlib.sha256(transcript_text.encode()).hexdigest()
@@ -1044,7 +1115,7 @@ def run_attempt(
             ],
             files=files,
             exit_code=exit_code,
-            usage=adapter.parse_usage(transcript_text),
+            usage=usage,
             transcript_path=(
                 (evidence_dir / "transcript.log") if evidence_dir
                 else (transcript_path if keep_workspace else None)

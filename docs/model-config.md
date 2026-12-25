@@ -49,7 +49,8 @@ models:
 | `modalities` | list[str] | `text`, `image`, `video` — `grid` filters workers by task type |
 | `video_pricing` | map | Per-second fallback rates keyed `"<resolution>:<audio\|silent>"`, `"*"` allowed for either half (e.g. `"*:audio"`); unmatched combinations use `price_per_video_second` |
 | `vision` | bool | Marks a judge as able to score image artifacts |
-| `executor` | str | Agent-CLI adapter name (`opencode`) — routes this worker through `orchestral.agentexec` instead of a chat provider |
+| `executor` | str | Agent-CLI adapter name (`opencode`, `pi`) — routes this worker through `orchestral.agentexec` instead of a chat provider |
+| `executor_model` | str | OpenRouter model slug the agent CLI must use. Required for `pi`, which otherwise picks its own default. Use the exact slug: `pi` matches loosely, so a near miss can run a different model |
 | `capabilities` | list[str] | Task types an executor worker may produce (e.g. `code`, `swe-patch`); required for `requires_executor` task pairing |
 | `requires_executor` | — | (task spec key, not model) — see [task-spec.md](task-spec.md) |
 

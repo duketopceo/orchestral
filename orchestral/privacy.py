@@ -373,13 +373,14 @@ def scrub_dict(obj: Any) -> Any:
         return scrub_text(obj)
     if isinstance(obj, dict):
         out: dict[Any, Any] = {}
+        # Next number per redacted key, so many collisions stay linear.
+        numbers: dict[Any, int] = {}
         for key, value in obj.items():
             clean = base = scrub_text(key) if isinstance(key, str) else key
             # Two keys can redact to the same text; number them, never drop one.
-            n = 2
             while clean in out or (clean != key and clean in obj):
-                clean = f"{base}#{n}"
-                n += 1
+                numbers[base] = numbers.get(base, 1) + 1
+                clean = f"{base}#{numbers[base]}"
             out[clean] = scrub_dict(value)
         return out
     if isinstance(obj, list):

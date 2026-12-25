@@ -1149,6 +1149,23 @@ class TestScrubExpandsArtifactArchive(unittest.TestCase):
         self.assertNotIn("/Users/bob", text)
         self.assertEqual(sorted(json.loads(text).values()), [1, 2, 3])
 
+    def test_many_colliding_json_keys_are_numbered_once_each(self):
+        class CountingKey(str):
+            hashes = 0
+
+            def __hash__(self) -> int:
+                CountingKey.hashes += 1
+                return super().__hash__()
+
+        source = {f"a{i}@example.com": i for i in range(3000)}
+        source["[REDACTED_email]#2"] = -1
+        with mock.patch.object(privacy, "scrub_text", lambda text: CountingKey(
+                text if text.startswith("[") else "[REDACTED_email]")):
+            out = privacy.scrub_dict(source)
+        self.assertEqual(len(out), 3001)
+        self.assertEqual(out["[REDACTED_email]#2"], -1)
+        self.assertLess(CountingKey.hashes, 20 * len(source))
+
     def test_unloadable_top_level_json_is_blocked_and_the_batch_continues(self):
         for name, body in (("artifact.json", b"9" * 5000), ("artifact.json", b"[" * 100000),
                            ("artifact.jsonl", b"9" * 5000)):

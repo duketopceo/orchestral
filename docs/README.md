@@ -12,7 +12,7 @@ manual read [../AGENTS.md](../AGENTS.md), for direction read
 |---|---|
 | [agent-quickstart.md](agent-quickstart.md) | self-contained walkthrough for an agent picking this repo up cold |
 | [task-spec.md](task-spec.md) | the task spec format and every task type's grading contract |
-| [infra.md](infra.md) | what runs where, credentials, deploy/sync/verify, verified state |
+| [infra.md](infra.md) | what runs where, deploy/sync/verify, checked state |
 | [hosted-observatory.md](hosted-observatory.md) | runbook for `obs.shippedit.dev` |
 
 ## Reference
@@ -26,7 +26,7 @@ manual read [../AGENTS.md](../AGENTS.md), for direction read
 | [ci-security.md](ci-security.md) | why the paid eval workflow is dispatch-only and environment-gated |
 | [v3-task-family.md](v3-task-family.md) | pinned real-repo fixtures, `verify.command`, verifier-owned oracles |
 | [v3-curation.md](v3-curation.md) | how v3 tasks are chosen and what makes one admissible |
-| [model-roster.yaml](model-roster.yaml) | the roster the model-config doc and catalog read from |
+| [models/roster.md](models/roster.md) | the current model roster by tier; [roster.csv](models/roster.csv) is the same list for `scripts/build-roster.py` and tooling |
 
 ## Design notes and decisions
 

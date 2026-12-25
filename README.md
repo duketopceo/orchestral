@@ -14,6 +14,25 @@ A big model plans and delegates. Small models write the code. We measure whether
 cheap planners + cheap workers produce good output at tiny cost, or whether you
 need a frontier orchestrator to squeeze quality out of budget workers.
 
+Licensed under [AGPL-3.0](LICENSE).
+
+## Result: 14 of 16 passes for under two cents
+
+`deepseek/deepseek-v4-flash-0731` orchestrating `z-ai/glm-5.3-flash`, 4 tasks x
+4 replicates, mechanical verdict with no LLM judge:
+
+| Run group | Passed | Failures |
+|---|---|---|
+| Before [#211](https://github.com/duketopceo/orchestral/pull/211) | 11/16 (69%) | 4 `api-order-lookup` runs returned a top-level JSON list plan; 1 other |
+| After #211 (`planner-fix-2026-11-10`) | **14/16 (88%)** | 2 `constraint-product-blurb` validation misses |
+
+The after group cost $0.0162 in total on OpenRouter, or $0.0012 per pass. Its 4
+`api-order-lookup` passes came from the orchestrator alone, with no worker call.
+The two groups are separate random draws and were not provider-pinned
+([#179](https://github.com/duketopceo/orchestral/issues/179)), so the gap is not
+a controlled estimate of the fix alone.
+[Measurement record](https://github.com/duketopceo/portfolio-hub/blob/main/docs/measurements/2026-11-10-positioning-proof.md).
+
 ## The core question
 
 Does the quality of the final output depend more on:
@@ -71,19 +90,75 @@ Other providers work via `metadata` on the model config, see
 
 ## Quickstart
 
+Repeat the result above. With Python 3.11+ and `OPENROUTER_API_KEY` set, this
+makes 16 paid runs, about $0.02 in total:
+
 ```bash
-orchestral init                    # create runs/ + SQLite index
-orchestral run --task landing-page-coffee \
-    --orchestrator deepseek/deepseek-v4-flash-0731 \
-    --worker z-ai/glm-5.3-flash --dry-run   # no API calls, sample data
-orchestral run --task landing-page-coffee \
-    --orchestrator deepseek/deepseek-v4-flash-0731 \
-    --worker z-ai/glm-5.3-flash             # real run
-orchestral report                  # table of stored runs
-orchestral dashboard               # reports/dashboard.html
+git clone https://github.com/duketopceo/orchestral && cd orchestral &&
+python3 -m venv .venv && . .venv/bin/activate && pip install -e . &&
+orchestral batch \
+    --batch-tasks constraint-product-blurb needle-deploy-token extract-invoice api-order-lookup \
+    --orchestrator deepseek/deepseek-v4-flash-0731 --worker z-ai/glm-5.3-flash \
+    --replicates 4 --no-judge --group repro --max-cost 1
 ```
 
+Add `--dry-run` to try it with sample data and no API calls. After a real run,
+`orchestral report --groups` shows the pass rate and cost per task.
+
 `python harness.py ...` works identically if you prefer not to install.
+
+## Setup for oracle-bearing (v4-wide) runs
+
+Tasks that grade hidden tests run them in a disposable sandbox. Do this once
+per machine, and `harness.py doctor` should end with "all required checks
+passed" before any paid run.
+
+**Prerequisites**
+
+- A self-hosted CubeSandbox you control, with wildcard DNS for its domain, a
+  locally trusted CA, and a sandbox template (see
+  [Self-hosted CubeSandbox endpoints](#self-hosted-cubesandbox-endpoints)).
+- Guest egress denied at the deployment (the CubeEgress deny or a host
+  firewall rule). The sandbox ignores the SDK's `allow_internet_access=False`
+  request, so only the deployment can close it. v4-wide tasks install from a
+  bundled wheelhouse and need no network.
+- An OpenRouter key whose data-policy settings allow the hosts the pinned
+  providers run on, set as `OPENROUTER_API_KEY`.
+
+**Steps**
+
+```bash
+git clone https://github.com/duketopceo/orchestral && cd orchestral
+scripts/bootstrap-venv.sh .venv-orch          # venv matching the CI gate
+. .venv-orch/bin/activate
+pip install -e ".[e2b]" "e2b<2"               # CubeAPI serves only the v1 surface
+python harness.py fixtures fetch              # pinned repo fixtures for v3/v4 tasks
+cp scripts/cube-env.example.sh scripts/cube-env.sh   # fill in real values
+. scripts/cube-env.sh
+export OPENROUTER_API_KEY=sk-or-...
+python harness.py doctor
+```
+
+`doctor` prints the key's remaining credit and cap (never the key) and boots a
+sandbox to test egress with two curl probes, one by hostname and one to a
+literal IP. Egress counts as closed only when the IP probe is refused or times
+out (curl exit 7 or 28) and the hostname probe fails with exit 6, 7 or 28; an
+answer on either probe means open, and anything else is unknown. It caches the
+egress verdict in the runs directory for one hour, and `run`, `grid`, `batch`,
+`ablate`, `experiment`, `recover` and `revalidate` refuse oracle-bearing tasks on the isolated runtime when that verdict is not
+"closed" for the current `E2B_DOMAIN` and template. Re-run `doctor` after an
+hour, or after pointing at a different endpoint.
+
+**If doctor fails**
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `guest egress  OPEN` | The deployment lets guests reach the internet | Deny egress at the deployment, then re-run doctor |
+| `guest egress  unknown` | The probe could not tell: sandbox create failed, the template has no `curl`, or the two probes disagreed (for example a DNS failure by name while the IP probe got no clean refusal) | Fix the create error shown, or add `curl` to the template; unknown counts as a failure |
+| `OpenRouter key  OPENROUTER_API_KEY unset` | No key in the environment | Export the key |
+| `OpenRouter key  key endpoint answered HTTP 401` | Key rejected or revoked | Use a valid key |
+| `e2b SDK  v2.x ... pin 'e2b<2'` | A default install resolved e2b 2.x | `pip install "e2b<2"` |
+| `SSL_CERT_FILE  unset` | Self-hosted domain with a local CA | Point it at a bundle with system CAs plus the local CA |
 
 ## Commands
 
@@ -91,7 +166,7 @@ orchestral dashboard               # reports/dashboard.html
 |---|---|
 | `init` | Create the runs directory and SQLite index |
 | `validate` | Parse all task/model specs and check per-type metadata contracts (exit 1 on problems) |
-| `doctor` | Preflight the isolated code runtime: env contract, SDK surface, `api.<domain>` DNS/TLS, and a real sandbox create/exec/destroy probe |
+| `doctor` | Preflight the isolated code runtime: env contract, SDK surface, `api.<domain>` DNS/TLS, a real sandbox create/exec/destroy probe, a required guest-egress check, and an OpenRouter key check |
 | `run` | One orchestrator × worker pairing on one task |
 | `grid` | Every orchestrator × worker pairing on one task (`--orchestrators`, `--workers`, `--jobs`) |
 | `batch` | One pairing across many tasks (`--batch-dir` or `--batch-tasks`, `--jobs`) |
@@ -199,8 +274,9 @@ handle can leave the sandbox until its configured timeout reaps it.
   prefer a narrowly-scoped CA.
 - **Egress:** `allow_internet_access=False` is honored by hosted E2B but
   ignored by CubeAPI (verified: a guest reached pypi.org). On self-hosted
-  installs egress denial must come from CubeEgress or the host firewall ,
-  treat oracle-bearing tasks as needing that proven before running them.
+  installs egress denial must come from CubeEgress or the host firewall.
+  `harness.py doctor` proves it (a required check) and the harness refuses
+  oracle-bearing tasks until it has.
 
 `--replicates N` runs each cell N times under one `run_group` (auto-named when
 `--group` is absent); replicate `i` records seed `S+i-1`. `report --groups`
@@ -282,7 +358,8 @@ Implemented task types: **HTML page generation**, **image generation**
 (OpenRouter Images API), **video generation** (OpenRouter Videos API ,
 submit/poll/download; `--judge` is skipped for video runs), **multi-file
 projects** (workers return a JSON file set, merged into a reproducible
-`artifact.zip`; archives are never published by `scrub`), **code tasks**
+`artifact.zip`; `scrub` never publishes the archive, only its approved text
+members after redaction), **code tasks**
 (same file-set contract; hidden `metadata.tests` execute through the
 isolated runtime's verifier runner, score = fraction of tests passed,
 replicates give pass@k), and **constraint tasks** (workers produce text under hard
@@ -299,10 +376,8 @@ Validation checks and the full schema are documented in
 tasks/           task specs (YAML)
 models/          orchestrator and worker model configs
 prompts/         orchestrator prompt variants
-packs/           shared criteria/extra-question packs referenced by task specs
 experiments/     A/B matrix files for `harness.py experiment`
 fixtures/        pinned-repo registry + fetched fixtures for v3 tasks
-bench/           lane packs + recorded baselines (wisp lane branch only)
 ui/              the observatory SPA (served locally by `serve`, hosted by the Worker)
 infra/           Cloudflare Worker, wrangler configs, provisioning record
 docs/            runbooks, specs, plans (index: docs/README.md)
@@ -383,20 +458,20 @@ workflow rather than copying this repo's workflow:
 This repo's own CI lives in `.github/workflows/`. `ci.yml` runs tests, lint,
 types, the task-spec audit and the spec self-check on every PR with no secrets
 required. The paid eval (`orchestral.yml`) is `workflow_dispatch`-only and
-environment-gated, and deliberately unreachable from a PR, because a
+off by default, and deliberately unreachable from a PR, because a
 same-repository PR can write to this repository.
 
 ## Hosting and infrastructure
 
 One thing is hosted: the read-only observatory at **https://obs.shippedit.dev**,
 a Cloudflare Worker over R2 snapshots and a D1 ledger, gated by Cloudflare
-Access. There is no deploy-on-push anywhere; the Worker ships by hand with
-`wrangler`. Everything else (the harness, the eval runs, the reports) lives on
-the machine that ran them, and `sync --push` publishes only scrubbed payloads.
+Access. Cloudflare Workers Builds deploys the Worker on every push to `main`;
+run data is separate and moves only with `sync --push`, which publishes only
+scrubbed payloads. Everything else (the harness, the eval runs, the reports)
+lives on the machine that ran them.
 
 - [docs/infra.md](docs/infra.md): the inventory - what runs where, resource IDs,
-  which omaseal entry holds each credential, and the deploy/sync/verify
-  commands.
+  and the deploy/sync/verify commands.
 - [docs/hosted-observatory.md](docs/hosted-observatory.md): the runbook -
   daily operation, ingest contract, what the hosted build cannot do.
 - [infra/cloudflare/resources.md](infra/cloudflare/resources.md): the
@@ -408,13 +483,9 @@ The harness is feature-complete for its question; the open work is running the
 Jev A/B experiment and writing up the result. Units, status and difficulty
 notes live in [ROADMAP.md](ROADMAP.md) and the program plan it links.
 
-Open threads that are tracked as GitHub issues rather than roadmap units: model
-evaluation asks (#202 to #205), the LFM3 decider bench (#199), the RL/eval
-research track (#196), provider-pinning of comparisons (#179), and v1.0
-open-source publication (#5). Work that is deliberately not destined for `main`
-lives on its own branch. The wisp model-matrix lane (`feat/wisp-model-matrix`)
-is one: it is measurement scaffolding for a different product and stays off the
-harness's publication path.
+Model evaluations and other open threads are tracked in
+[GitHub issues](https://github.com/duketopceo/orchestral/issues). The eval redo
+([#220](https://github.com/duketopceo/orchestral/issues/220)) is the current one.
 
 ## Contributing
 

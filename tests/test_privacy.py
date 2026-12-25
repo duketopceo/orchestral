@@ -1167,7 +1167,7 @@ class TestScrubExpandsArtifactArchive(unittest.TestCase):
         self.assertLess(CountingKey.hashes, 20 * len(source))
 
     def test_unloadable_top_level_json_is_blocked_and_the_batch_continues(self):
-        for name, body in (("artifact.json", b"9" * 5000), ("artifact.json", b"[" * 100000),
+        for name, body in (("artifact.json", b"9" * 5000), ("artifact.json", b"[" * 100000 + b"]" * 100000),
                            ("artifact.jsonl", b"9" * 5000)):
             with self.subTest(name=name, start=body[:1]), tempfile.TemporaryDirectory() as td:
                 runs_dir = Path(td) / "runs"

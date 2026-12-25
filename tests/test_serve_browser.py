@@ -206,7 +206,7 @@ class TestSpaRuntimeLocal(_Browser):
         pg = self.page()
         run = self.manifest["failed_run_id"]
         for route in ("/", "/runs", f"/run/{run}", f"/run/{run}?tab=events", "/compare", "/leaderboard",
-                      "/cards", "/card?kind=group&target=corpus-thin", "/models", "/new", "/about"):
+                      "/cards", "/card?kind=group&target=corpus-thin", "/models", "/pricing", "/new", "/about"):
             pg.goto(f"{self.base}/#{route}")
             pg.wait_for_selector("#view[data-ready]", timeout=20000)
             self.assertEqual(pg.get_attribute("#view", "data-ready"), "ok", route)

@@ -5,7 +5,7 @@ cache reads. A model that *looks* cheaper on headline input/output can be
 dramatically more expensive for agent workloads once its cache-read rate is
 counted. These tests pin the two behaviors that make that visible:
 
-1. `token_usage_from_raw` extracts OpenRouter/Anthropic cache components
+1. `token_usage_from_raw` extracts Anthropic (flat) and OpenRouter (nested) cache components
    (and the legacy flat `cached_tokens`) instead of lumping them into prompt.
 2. `compute_cost` prices cache-read tokens at the model's cache-read rate
    when one is configured, while leaving every model WITHOUT one on the exact
@@ -69,6 +69,21 @@ class TokenUsageFromRawTest(unittest.TestCase):
             "decomposed cache must survive the wire round-trip",
         )
 
+    def test_parses_openrouter_nested_cache_details(self):
+        usage = token_usage_from_raw({
+            "prompt_tokens": 100, "completion_tokens": 5,
+            "prompt_tokens_details": {"cached_tokens": 80, "cache_write_tokens": 10}})
+        self.assertEqual(usage.cache_read_input_tokens, 80)
+        self.assertEqual(usage.cache_creation_input_tokens, 10)
+        again = token_usage_from_raw(usage.to_dict())
+        self.assertEqual(again.cache_read_input_tokens, 80)
+
+    def test_missing_or_null_details_count_as_zero(self):
+        for extra in ({}, {"prompt_tokens_details": None},
+                      {"prompt_tokens_details": {"cached_tokens": None}}):
+            self.assertEqual(
+                token_usage_from_raw({"prompt_tokens": 5, **extra}).cache_read_input_tokens, 0)
+
     def test_legacy_flat_cached_tokens_falls_back_to_read(self):
         usage = token_usage_from_raw(
             {"prompt_tokens": 100, "cached_tokens": 60}
@@ -96,6 +111,13 @@ class ComputeCostCacheTest(unittest.TestCase):
         # It must be far cheaper than billing every prompt token at input rate.
         naive = 100 * 3e-6 + 1 * 8e-6
         self.assertLess(cost, naive / 4, "cache pricing should be ~4x cheaper than input-rate")
+
+    def test_fresh_tokens_are_clamped_at_zero(self):
+        usage = token_usage_from_raw({
+            "prompt_tokens": 100, "cache_read_input_tokens": 90,
+            "cache_creation_input_tokens": 20})
+        cost, _ = compute_cost(usage, _AGENT)
+        self.assertAlmostEqual(cost, 20 * 3e-6 + 90 * 0.5e-6, places=8)
 
     def test_unconfigured_model_keeps_legacy_bill(self):
         # No cache_read_price_per_mtok -> every prompt token at input rate,
@@ -149,6 +171,11 @@ class CostLedgerCacheTest(unittest.TestCase):
             }
         )
         self.assertEqual(ledger.total_cache_read_tokens(), 97)
+        nested = CostLedger()
+        nested.add({"phase": "plan", "model": "m", "usage": {
+            "cache_read_input_tokens": 40, "cache_creation_input_tokens": 3}})
+        self.assertEqual(nested.summary()["total_cache_read_input_tokens"], 40)
+        self.assertEqual(nested.summary()["total_cache_creation_input_tokens"], 3)
         self.assertEqual(ledger.total_cache_creation_tokens(), 2)
         summary = ledger.summary()
         self.assertEqual(summary["total_cache_read_input_tokens"], 97)

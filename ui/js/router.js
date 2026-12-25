@@ -52,7 +52,7 @@ function dispatch(path, params) {
   if (path === "/cards") return viewCards(params);
   if (path === "/card") return viewCard(params);
   if (path === "/models") return viewModels(params);
-  if (path === "/pricing") return viewPricing(params);
+  if (path === "/pricing") return viewPricing();
   if (path === "/new") return viewNew();
   if (path === "/about") return viewAbout(params);
   $view.innerHTML = stateHtml("nomatch", {

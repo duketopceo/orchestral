@@ -73,8 +73,8 @@ class CostLedger:
                 output_tokens=record.get("output_tokens", 0),
                 cost_usd=record.get("cost_usd", 0.0),
                 usage=record.get("usage"),
-                cache_read_input_tokens=record.get("cache_read_input_tokens", 0),
-                cache_creation_input_tokens=record.get("cache_creation_input_tokens", 0),
+                cache_read_input_tokens=_cache_count(record, "cache_read_input_tokens"),
+                cache_creation_input_tokens=_cache_count(record, "cache_creation_input_tokens"),
                 pricing_source=record.get("pricing_source"),
                 api_cost_usd=record.get("api_cost_usd"),
             )
@@ -133,23 +133,37 @@ def _token_component(tokens: int, price_per_token: float) -> Decimal:
     return Decimal(tokens) * Decimal(str(price_per_token))
 
 
+def _first_count(*values: Any) -> int:
+    """The first reported count, or 0 when none was reported."""
+    return next((int(v) for v in values if v is not None), 0)
+
+
+def _cache_count(record: dict[str, Any], key: str) -> int:
+    """A cache count from the record, else from its nested `usage`."""
+    return _first_count(record.get(key), (record.get("usage") or {}).get(key))
+
+
 def token_usage_from_raw(usage: dict[str, Any]) -> TokenUsage:
     """Normalize a provider usage body into TokenUsage.
 
-    OpenRouter and Anthropic report `cache_read_input_tokens` and
-    `cache_creation_input_tokens` (cache-read billed cheap, cache-creation
-    billed at full input). Older payloads used a flat `cached_tokens` — treat
-    that as read tokens so its cost gets decomposed too.
+    Anthropic reports flat `cache_read_input_tokens` and
+    `cache_creation_input_tokens`; OpenRouter nests them in
+    `prompt_tokens_details` as `cached_tokens` and `cache_write_tokens`. A flat
+    `cached_tokens` (older payloads) counts as read tokens. Cache reads bill at
+    the read rate, cache writes at full input.
     """
-    cached = usage.get("cache_read_input_tokens")
-    if cached is None:
-        cached = usage.get("cached_tokens", 0)
+    details = usage.get("prompt_tokens_details") or {}
+    read = _first_count(
+        usage.get("cache_read_input_tokens"), details.get("cached_tokens"),
+        usage.get("cached_tokens"))
+    created = _first_count(
+        usage.get("cache_creation_input_tokens"), details.get("cache_write_tokens"))
     return TokenUsage(
         prompt_tokens=usage.get("prompt_tokens", 0),
         completion_tokens=usage.get("completion_tokens", 0),
         cached_tokens=usage.get("cached_tokens", 0),
-        cache_read_input_tokens=int(cached or 0),
-        cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens", 0) or 0),
+        cache_read_input_tokens=read,
+        cache_creation_input_tokens=created,
         reasoning_tokens=usage.get("reasoning_tokens", 0),
         total_tokens=usage.get("total_tokens", 0),
     )

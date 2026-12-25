@@ -370,7 +370,7 @@ export default {
       return env.ASSETS.fetch(new Request(asset, request));
     }
     if (
-      ["/runs", "/leaderboard", "/compare", "/new", "/experiment", "/cards", "/card", "/models", "/about"].includes(
+      ["/runs", "/leaderboard", "/compare", "/new", "/experiment", "/cards", "/card", "/models", "/pricing", "/about"].includes(
         url.pathname
       )
     ) {

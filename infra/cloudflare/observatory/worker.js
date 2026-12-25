@@ -9,7 +9,8 @@
 // gate; this is the second):
 //   - host check: only obs.shippedit.dev — the *.workers.dev route is off
 //     in wrangler.toml AND rejected here, because it would bypass Access
-//   - ingest requires the CF-Access-Jwt-Assertion header (service token)
+//   - ingest requires the CF-Access-Jwt-Assertion header (service token),
+//     except /ingest/openrouter-broadcast, which checks its own secret
 //   - forbidden key names (call bodies, previews) are rejected recursively
 //   - D1 writes are parameterized and column-allowlisted again server-side
 //   - artifact bytes always carry the CSP sandbox header
@@ -71,8 +72,13 @@ const BROADCAST_BODY_KEYS = new Set([
   "completion",
   "choices",
   "call_previews",
+  "span.input",
+  "span.output",
+  "trace.input",
+  "trace.output",
 ]);
-const BROADCAST_BODY_PREFIX_RE = /^gen_ai\.(prompt|completion)\./i;
+const BROADCAST_BODY_PREFIX_RE = /^(gen_ai\.(prompt|completion)|(span|trace)\.(input|output))\./i;
+const BROADCAST_MAX_BYTES = 10 * 1024 * 1024;
 
 const ARTIFACT_TYPES = {
   html: "text/html; charset=utf-8",
@@ -428,7 +434,7 @@ export function extractBroadcastSpans(payload, receivedAt = new Date().toISOStri
     const spanId = toNullableString(span.spanId ?? span.span_id ?? generationId);
     if (!spanId) continue;
 
-    let runId = attrs["trace.metadata.run_id"] ?? attrs["run_id"] ?? attrs["enduser.id"] ?? span.run_id ?? null;
+    let runId = attrs["trace.metadata.run_id"] ?? attrs["run_id"] ?? attrs["user.id"] ?? attrs["enduser.id"] ?? span.run_id ?? null;
     if (typeof runId === "string" && runId.startsWith("orchestral:")) {
       runId = runId.slice("orchestral:".length);
     }
@@ -496,9 +502,15 @@ export async function handleBroadcastIngest(request, env) {
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
   const authError = verifyBroadcastSecret(request, env);
   if (authError) return authError;
+  const tooLarge = () => json({ error: "payload too large" }, 413);
+  if (Number(request.headers.get("Content-Length") || 0) > BROADCAST_MAX_BYTES) {
+    return tooLarge();
+  }
   let raw;
   try {
-    raw = await request.json();
+    const bytes = await request.arrayBuffer();
+    if (bytes.byteLength > BROADCAST_MAX_BYTES) return tooLarge();
+    raw = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return json({ error: "body must be JSON" }, 400);
   }
@@ -506,9 +518,13 @@ export async function handleBroadcastIngest(request, env) {
   const datePart = nowIso.slice(0, 10);
   const scrubbed = stripBroadcastBodies(raw);
   const spans = extractBroadcastSpans(scrubbed, nowIso);
+  // OpenRouter's "Test Connection" posts an empty payload and needs a 2xx.
+  if (spans.length === 0) return json({ ok: true, spans: 0, archived: null });
   const r2Key = `broadcast/${datePart}/${crypto.randomUUID()}.json`;
   try {
-    await env.BUCKET.put(r2Key, new TextEncoder().encode(JSON.stringify(scrubbed)));
+    // Archive the allowlisted columns, never the raw envelope: a body field
+    // OpenRouter adds or renames later must not reach storage by default.
+    await env.BUCKET.put(r2Key, new TextEncoder().encode(JSON.stringify({ spans })));
     await upsert(env, "openrouter_broadcast_spans", BROADCAST_SPAN_COLUMNS, spans);
     return json({ ok: true, spans: spans.length, archived: r2Key });
   } catch (e) {
@@ -609,7 +625,7 @@ export default {
       return env.ASSETS.fetch(new Request(asset, request));
     }
     if (
-      ["/runs", "/leaderboard", "/compare", "/new", "/experiment", "/cards", "/card", "/models", "/about"].includes(
+      ["/runs", "/leaderboard", "/compare", "/new", "/experiment", "/cards", "/card", "/models", "/pricing", "/about"].includes(
         url.pathname
       )
     ) {

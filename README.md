@@ -376,6 +376,12 @@ Validation checks and the full schema are documented in
 tasks/           task specs (YAML)
 models/          orchestrator and worker model configs
 prompts/         orchestrator prompt variants
+experiments/     A/B matrix files for `harness.py experiment`
+fixtures/        pinned-repo registry + fetched fixtures for v3 tasks
+ui/              the observatory SPA (served locally by `serve`, hosted by the Worker)
+infra/           Cloudflare Worker, wrangler configs, provisioning record
+docs/            runbooks, specs, plans (index: docs/README.md)
+scripts/         dev tooling: venv bootstrap, hosted asset build, e2e, CI helpers
 runs/            output artifacts (ignored by git)
 runs-pub/        scrubbed, publishable output of `scrub` (ignored by git)
 reports/         generated reports/dashboards (ignored by git)
@@ -449,15 +455,37 @@ workflow rather than copying this repo's workflow:
     OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 ```
 
-This repo's own `.github/workflows/orchestral.yml` dogfoods the harness on
-internal PRs (skipped on forks, which can't see the secret). `.github/workflows/ci.yml`
-runs tests, lint, and types on every PR with no secrets required.
+This repo's own CI lives in `.github/workflows/`. `ci.yml` runs tests, lint,
+types, the task-spec audit and the spec self-check on every PR with no secrets
+required. The paid eval (`orchestral.yml`) is `workflow_dispatch`-only and
+off by default, and deliberately unreachable from a PR, because a
+same-repository PR can write to this repository.
+
+## Hosting and infrastructure
+
+One thing is hosted: the read-only observatory at **https://obs.shippedit.dev**,
+a Cloudflare Worker over R2 snapshots and a D1 ledger, gated by Cloudflare
+Access. Cloudflare Workers Builds deploys the Worker on every push to `main`;
+run data is separate and moves only with `sync --push`, which publishes only
+scrubbed payloads. Everything else (the harness, the eval runs, the reports)
+lives on the machine that ran them.
+
+- [docs/infra.md](docs/infra.md): the inventory - what runs where, resource IDs,
+  and the deploy/sync/verify commands.
+- [docs/hosted-observatory.md](docs/hosted-observatory.md): the runbook -
+  daily operation, ingest contract, what the hosted build cannot do.
+- [infra/cloudflare/resources.md](infra/cloudflare/resources.md): the
+  provisioning record from the original build-out.
 
 ## Status and roadmap
 
 The harness is feature-complete for its question; the open work is running the
 Jev A/B experiment and writing up the result. Units, status and difficulty
 notes live in [ROADMAP.md](ROADMAP.md) and the program plan it links.
+
+Model evaluations and other open threads are tracked in
+[GitHub issues](https://github.com/duketopceo/orchestral/issues). The eval redo
+([#220](https://github.com/duketopceo/orchestral/issues/220)) is the current one.
 
 ## Contributing
 

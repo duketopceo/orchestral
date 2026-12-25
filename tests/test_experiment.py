@@ -505,7 +505,7 @@ class TestCmdRecover(unittest.TestCase):
         base.update(kw)
         return argparse.Namespace(**base)
 
-    def _orphan(self, *, stale: bool = True) -> str:
+    def _orphan(self, *, stale: bool = True, config: dict | None = None) -> str:
         run_dir = self.runs_dir / "orphee"
         run_dir.mkdir(parents=True)
         ev = run_dir / "events.jsonl"
@@ -520,7 +520,7 @@ class TestCmdRecover(unittest.TestCase):
             run_dir=str(run_dir), passes=None, score=None,
             total_cost_usd=None, run_group="g:t:o/m:w/m:baseline",
             replicate=3,
-            config={"seed": 42, "jev_assist": False, "planner": "raw"},
+            config=config or {"seed": 42, "jev_assist": False, "planner": "raw"},
         ))
         return "orphee"
 
@@ -571,6 +571,52 @@ class TestCmdRecover(unittest.TestCase):
         self.assertEqual(kwargs["run_group"], "g:t:o/m:w/m:baseline")
         self.assertEqual(kwargs["replicate"], 3)
         self.assertEqual(kwargs["seed"], 42)
+
+    def test_pinned_orphan_relaunches_on_its_stored_pins(self):
+        # without --pin-from/--pin, the replacement must keep the orphan's
+        # endpoints, or the slot refills on whatever host OpenRouter picks
+        rid = self._orphan(stale=True, config={
+            "seed": 42, "planner": "raw",
+            "sent_pins": {"orchestrator": ["hostA/fp8"], "worker": ["hostB/bf16"]},
+        })
+        fake = _meta(run_id="new1", run_dir="/tmp/new1")
+        with (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+              patch.dict(os.environ, {"OPENROUTER_API_KEY": "x"}),
+              patch("harness.Runner") as mock_runner):
+            mock_runner.return_value.run.return_value = fake
+            harness.cmd_recover(self._args(rid, dry_run=False))
+        orch, worker = mock_runner.return_value.run.call_args.args[1:3]
+        self.assertEqual(orch.metadata["provider_pin"], ["hostA/fp8"])
+        self.assertEqual(worker.metadata["provider_pin"], ["hostB/bf16"])
+
+    def test_unpinned_orphan_does_not_pick_up_a_newer_config_pin(self):
+        rid = self._orphan(stale=True)
+        pinned = harness.ModelConfig(slug="x", name="x", role="worker", input_price_per_mtok=1,
+                                     output_price_per_mtok=1, metadata={"provider_pin": ["h"]})
+        with (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+              patch.dict(os.environ, {"OPENROUTER_API_KEY": "x"}),
+              patch("harness._model_from_arg", return_value=pinned),
+              patch("harness.Runner") as mock_runner):
+            mock_runner.return_value.run.return_value = _meta(run_id="new1", run_dir="/tmp/new1")
+            harness.cmd_recover(self._args(rid, dry_run=False))
+        for model in mock_runner.return_value.run.call_args.args[1:3]:
+            self.assertNotIn("provider_pin", model.metadata)
+
+    def test_partial_pin_keeps_the_other_roles_stored_pin(self):
+        rid = self._orphan(stale=True, config={
+            "seed": 42, "planner": "raw",
+            "sent_pins": {"orchestrator": ["hostA/fp8"], "worker": ["hostB/bf16"]},
+        })
+        args = self._args(rid, dry_run=False)
+        args.pin, args.pin_from, args.pin_map = ["w/m=hostC/fp8"], None, {"w/m": "hostC/fp8"}
+        with (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+              patch.dict(os.environ, {"OPENROUTER_API_KEY": "x"}),
+              patch("harness.Runner") as mock_runner):
+            mock_runner.return_value.run.return_value = _meta(run_id="new1", run_dir="/tmp/new1")
+            harness.cmd_recover(args)
+        orch, worker = mock_runner.return_value.run.call_args.args[1:3]
+        self.assertEqual(orch.metadata["provider_pin"], ["hostA/fp8"])
+        self.assertEqual(worker.metadata["provider_pin"], ["hostC/fp8"])
 
     def test_dry_run_recover_leaves_slot_open(self):
         # a preview must not claim the slot — the aborted flag is the

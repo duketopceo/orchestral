@@ -60,6 +60,10 @@ function makeOtlpPayload() {
                   { key: "trace.metadata.suite", value: { stringValue: "v2-core-10" } },
                   { key: "gen_ai.prompt", value: { stringValue: "SECRET PROMPT TEXT" } },
                   { key: "gen_ai.completion", value: { stringValue: "SECRET COMPLETION TEXT" } },
+                  { key: "span.input", value: { stringValue: "SECRET SPAN INPUT" } },
+                  { key: "span.output", value: { stringValue: "SECRET SPAN OUTPUT" } },
+                  { key: "trace.input", value: { stringValue: "SECRET TRACE INPUT" } },
+                  { key: "some.future.body", value: { stringValue: "SECRET UNKNOWN FIELD" } },
                   { key: "gen_ai.prompt.0.content", value: { stringValue: "SECRET TURN 0" } },
                 ],
                 messages: [{ role: "user", content: "SECRET MESSAGE" }],
@@ -116,7 +120,9 @@ test("strips prompt and completion bodies recursively from D1 and R2", async () 
 
   const archived = objects.get(body.archived);
   assert.ok(archived);
-  assert.equal(archived.includes("SECRET PROMPT"), false);
+  assert.equal(archived.includes("SECRET"), false);
+  assert.equal(JSON.stringify(dbRows).includes("SECRET"), false);
+  assert.equal(JSON.parse(archived).spans[0].generation_id, "gen-xyz");
   assert.equal(archived.includes("SECRET COMPLETION"), false);
   assert.equal(archived.includes("SECRET TURN 0"), false);
   assert.equal(archived.includes("SECRET MESSAGE"), false);
@@ -185,4 +191,33 @@ test("stripBroadcastBodies and extractBroadcastSpans handle flat spans cleanly",
   assert.equal(spans[0].model, "z-ai/glm-5.3-flash");
   assert.equal(spans[0].input_tokens, 50);
   assert.equal(spans[0].output_tokens, 10);
+});
+
+test("connection test payload returns 2xx and stores nothing", async () => {
+  const { env, objects, dbRows } = makeEnv();
+  const resp = await handleBroadcastIngest(
+    new Request("https://obs.shippedit.dev/ingest/openrouter-broadcast", {
+      method: "POST",
+      headers: { Authorization: "Bearer test-broadcast-secret", "X-Test-Connection": "true" },
+      body: JSON.stringify({ resourceSpans: [] }),
+    }),
+    env,
+  );
+  assert.equal(resp.status, 200);
+  assert.equal(objects.size, 0);
+  assert.equal(dbRows.length, 0);
+});
+
+test("oversized payloads are refused before parsing", async () => {
+  const { env, objects } = makeEnv();
+  const resp = await handleBroadcastIngest(
+    new Request("https://obs.shippedit.dev/ingest/openrouter-broadcast", {
+      method: "POST",
+      headers: { Authorization: "Bearer test-broadcast-secret" },
+      body: "x".repeat(10 * 1024 * 1024 + 1),
+    }),
+    env,
+  );
+  assert.equal(resp.status, 413);
+  assert.equal(objects.size, 0);
 });

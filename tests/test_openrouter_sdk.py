@@ -113,31 +113,50 @@ class OpenRouterClientSdkTests(unittest.TestCase):
     def test_use_sdk_dispatches_via_official_client_and_returns_cost(self) -> None:
         captured: dict[str, Any] = {}
 
+        class RateLimited(Exception):
+            status_code = 429
+
         class FakeResponse:
             def model_dump(self) -> dict[str, Any]:
                 return _sample_response(content="from-sdk")
 
         class FakeChat:
-            def send(self, **kwargs: Any) -> FakeResponse:
-                captured["payload"] = kwargs
+            # The real signature has no `usage`; keep this explicit so an
+            # argument the SDK rejects fails here too.
+            def send(self, *, messages: Any, model: str, max_tokens: int,
+                     temperature: float, provider: Any = None, trace: Any = None,
+                     user: str | None = None, retries: Any = None) -> FakeResponse:
+                captured["calls"] = captured.get("calls", 0) + 1
+                if captured["calls"] == 1:
+                    raise RateLimited("slow down")
+                captured["payload"] = {"provider": provider, "trace": trace, "user": user}
                 return FakeResponse()
 
         class FakeOpenRouter:
-            def __init__(self, *, api_key: str, server_url: str) -> None:
+            def __init__(self, *, api_key: str, server_url: str, client: Any,
+                         http_referer: str, x_open_router_title: str) -> None:
                 captured["api_key"] = api_key
-                captured["server_url"] = server_url
+                captured["follow_redirects"] = client.follow_redirects
                 self.chat = FakeChat()
 
         fake_mod = types.ModuleType("openrouter")
         fake_mod.OpenRouter = FakeOpenRouter  # type: ignore[attr-defined]
 
         client = OpenRouterClient(api_key="sk-sdk-key", use_sdk=True)
-        with patch.dict(sys.modules, {"openrouter": fake_mod}):
+        with (
+            patch.dict(sys.modules, {"openrouter": fake_mod}),
+            patch("orchestral.openrouter.time.sleep"),
+        ):
             res = client.chat(
                 model="deepseek/deepseek-v4-pro",
                 messages=[{"role": "user", "content": "ping"}],
                 labels={"run_id": "run-sdk", "role": "orchestrator", "task": "t1"},
+                provider_pin=["deepseek"],
             )
+        self.assertEqual(captured["calls"], 2)
+        self.assertFalse(captured["follow_redirects"])
+        self.assertEqual(captured["payload"]["provider"],
+                         {"order": ["deepseek"], "allow_fallbacks": False})
         self.assertEqual(captured["api_key"], "sk-sdk-key")
         self.assertEqual(captured["payload"]["trace"]["trace_id"], "run-sdk")
         self.assertEqual(res["id"], "gen-abc123")
@@ -147,7 +166,7 @@ class OpenRouterClientSdkTests(unittest.TestCase):
         self.assertEqual(res["usage"]["completion_tokens"], 25)
 
     def test_research_uses_perplexity_sonar_via_openrouter_and_returns_citations(self) -> None:
-        client = OpenRouterClient(api_key="sk-test", provider="openrouter")
+        client = OpenRouterClient(api_key="sk-test", provider="openrouter", use_sdk=True)
         fake_resp = MagicMock()
         fake_resp.json.return_value = _sample_response(
             model=DEFAULT_RESEARCH_MODEL,

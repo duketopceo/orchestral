@@ -117,6 +117,7 @@ class OpenRouterClient:
     """
 
     supports_labels = True  # callers may pass labels= to chat()
+    supports_provider_pin = True  # callers may pass provider_pin= to chat()
 
     def __init__(
         self,
@@ -256,11 +257,42 @@ class OpenRouterClient:
             raise ProviderConfigError(
                 "openrouter SDK is not installed — pip install 'orchestral[sdk]'"
             ) from exc
-        try:
-            client = OpenRouter(api_key=self.api_key, server_url=self.base_url)
-            raw = client.chat.send(**payload)
-        except Exception as exc:
-            raise OpenRouterError(f"OpenRouter SDK error: {str(exc)[:300]}") from exc
+        # `usage` is an HTTP-only switch: the SDK has no such argument and
+        # always returns usage and cost.
+        body = {k: v for k, v in payload.items() if k != "usage"}
+        raw: Any = None
+        # Same rules as _post_with_retry: no redirects, our retry count, and
+        # 429 retried (the SDK alone only retries 5xx).
+        with httpx.Client(timeout=120.0, follow_redirects=False) as http:
+            client = OpenRouter(
+                api_key=self.api_key,
+                server_url=self.base_url,
+                client=http,
+                http_referer="https://github.com/duketopceo/orchestral",
+                x_open_router_title="orchestral",
+            )
+            for attempt in range(1, MAX_RETRIES + 2):
+                try:
+                    raw = client.chat.send(**body, retries=None)
+                    break
+                except Exception as exc:
+                    status = getattr(exc, "status_code", None)
+                    retryable = isinstance(exc, httpx.TransportError) or (
+                        isinstance(status, int)
+                        and status >= 400
+                        and status not in NON_RETRYABLE_STATUSES
+                    )
+                    if not retryable or attempt > MAX_RETRIES:
+                        prefix = (f"OpenRouter error {status}" if status
+                                  else "OpenRouter SDK error")
+                        raise OpenRouterError(f"{prefix}: {str(exc)[:300]}") from exc
+                    delay = _find_retry_after(
+                        (getattr(exc, "headers", None) or {}).get("retry-after")
+                    ) or (
+                        BASE_RETRY_DELAY_SECONDS * (2 ** (attempt - 1)))
+                    self._dbg("sdk_retry", attempt=attempt, status=status,
+                              error=type(exc).__name__, delay_s=round(delay, 3))
+                    time.sleep(delay)
         if isinstance(raw, dict):
             return raw
         model_dump = getattr(raw, "model_dump", None)
@@ -278,6 +310,8 @@ class OpenRouterClient:
         max_tokens: int = 4096,
         temperature: float = 0.4,
         labels: dict[str, Any] | None = None,
+        provider_pin: list[str] | None = None,
+        http_only: bool = False,
     ) -> dict[str, Any]:
         start = time.time()
         payload: dict[str, Any] = {
@@ -295,8 +329,22 @@ class OpenRouterClient:
                 payload["trace"] = trace
             if labels.get("run_id"):
                 payload["user"] = f"orchestral:{labels['run_id']}"
+        if provider_pin:
+            if self.provider != "openrouter":
+                raise ProviderConfigError(
+                    f"provider_pin is OpenRouter routing; this client serves "
+                    f"provider {self.provider!r}, which would ignore it")
+            # Only the pinned host, no fallback. A bare host slug still covers
+            # that host's own variants. `require_parameters` stays off: many
+            # pinned endpoints do not list `temperature`, and it would turn
+            # every call to them into a 404 instead of ignoring the parameter.
+            payload["provider"] = {
+                "order": list(provider_pin),
+                "allow_fallbacks": False,
+            }
 
-        if self.use_sdk and self.provider == "openrouter" and not self.aig_token:
+        if (self.use_sdk and not http_only
+                and self.provider == "openrouter" and not self.aig_token):
             data = self._chat_via_sdk(payload)
         else:
             response = self._post_with_retry("/chat/completions", payload, labels=labels)
@@ -352,6 +400,8 @@ class OpenRouterClient:
             max_tokens=max_tokens,
             temperature=0.2,
             labels=labels,
+            # the SDK's typed response drops `citations`
+            http_only=True,
         )
         return {
             **res,

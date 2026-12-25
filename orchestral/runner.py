@@ -150,11 +150,16 @@ class LabeledProvider:
     can't live on the client — they are attached at call time here. The
     wrapper only forwards the labels kwarg when the inner client accepts it
     (injected fakes and executor adapters don't).
+
+    The role's provider pin rides here for the same reason: the client is
+    shared across roles and threads, the pin belongs to one role's model.
     """
 
-    def __init__(self, inner: Any, labels: dict[str, Any]):
+    def __init__(self, inner: Any, labels: dict[str, Any],
+                 provider_pin: list[str] | None = None):
         self._inner = inner
         self._labels = {k: v for k, v in labels.items() if v not in (None, "")}
+        self._provider_pin = list(provider_pin) if provider_pin else None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -162,6 +167,8 @@ class LabeledProvider:
     def chat(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         if getattr(self._inner, "supports_labels", False):
             kwargs["labels"] = self._labels
+        if self._provider_pin and getattr(self._inner, "supports_provider_pin", False):
+            kwargs["provider_pin"] = self._provider_pin
         return self._inner.chat(*args, **kwargs)
 
     def decide(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -345,6 +352,11 @@ class Runner:
             "timeout_seconds": float(
                 task.metadata.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS
             ),
+            # what chat() sends, as opposed to pins merely present in a config
+            "sent_pins": {
+                "orchestrator": (orchestrator.metadata or {}).get("provider_pin"),
+                "worker": (worker.metadata or {}).get("provider_pin"),
+            },
             "orchestrator": orchestrator.to_dict(),
             "worker": worker.to_dict(),
         }
@@ -386,12 +398,17 @@ class Runner:
         # client-level labels would mislabel or race). Wrapping each role's
         # entry separately keeps `role` correct even when two roles share
         # one underlying client.
+        role_pins = {
+            "orchestrator": (orchestrator.metadata or {}).get("provider_pin"),
+            "worker": (worker.metadata or {}).get("provider_pin"),
+        }
         role_clients = {
             role: LabeledProvider(
                 c, labels={
                     "run_id": run_id, "task": task.id, "role": role,
                     "group": self.run_group or "", "seed": run_seed or "",
-                })
+                },
+                provider_pin=role_pins.get(role))
             for role, c in role_clients.items()
         }
         if self.on_run_created is not None:

@@ -4,7 +4,7 @@
    never paints over a newer one. */
 import { $view } from "./dom.js";
 import { ApiError, isAbort, isTransient } from "./api.js";
-import { can, isHosted, setSignal } from "./data.js";
+import { can, isHosted, isPublicScorecard, setSignal } from "./data.js";
 import { stopScope } from "./poller.js";
 import { setConnection } from "./status.js";
 import { esc } from "./util.js";
@@ -43,7 +43,7 @@ function sleep(ms, signal) {
 }
 
 function dispatch(path, params) {
-  if (isHosted()) {
+  if (isPublicScorecard()) {
     if (path === "/") return viewLeaderboard(params);
     if (!HOSTED_PUBLIC_ROUTES.has(path)) {
       return renderUnavailable({ label: "Go to Pairings", href: "#/leaderboard" });

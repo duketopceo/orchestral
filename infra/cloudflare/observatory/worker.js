@@ -204,6 +204,9 @@ async function handleApi(env, url) {
   if (env.PUBLIC_MODE === "1" && !isPublicApiPath(p)) {
     return json({ error: "not available on public scorecard" }, 403);
   }
+  if (env.PUBLIC_MODE === "1" && (p === "/api/meta" || p === "/api/meta.json")) {
+    return serveJson(env, "api/meta.json", data => ({ ...data, public_scorecard: true }));
+  }
 
   // Endpoints that need live harness state or playwright — explicit 501
   // rather than a silent wrong answer.

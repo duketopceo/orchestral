@@ -1595,7 +1595,9 @@ def cmd_report(args: argparse.Namespace) -> None:
 
     if getattr(args, "leaderboard", False):
         min_samples = getattr(args, "min_samples", None) or MIN_LEADERBOARD_SAMPLES
-        rows = pairing_leaderboard(runs, min_samples=min_samples,
+        groups_file = Path(getattr(args, "tasks_dir", None) or "tasks").parent / "groups.yaml"
+        required = load_group_tasks(groups_file).get(args.group) if args.group else None
+        rows = pairing_leaderboard(runs, min_samples=min_samples, required_tasks=required,
                                    cost_basis="rate_card" if args.json else "billed")
         if args.json:
             print(json.dumps([r.to_dict() for r in rows], indent=2, default=str))

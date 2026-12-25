@@ -9,7 +9,7 @@ function makePublicEnv() {
     ["api/leaderboard.json", JSON.stringify([])],
     ["api/pairings.json", JSON.stringify({ rows: [] })],
     ["api/pairings.v2-core-10.json", JSON.stringify({ rows: [] })],
-    ["api/cards.overall.json", JSON.stringify([])],
+    ["api/cards.overall.json", JSON.stringify({ cards: [{ target: "a|b", flag: "best", note: "PRIVATE NOTE" }] })],
     ["api/runs.json", JSON.stringify([])],
     ["api/overview.json", JSON.stringify({})],
     ["api/experiments.json", JSON.stringify([])],
@@ -100,4 +100,17 @@ test("PUBLIC_MODE keeps ingest endpoints strictly authenticated", async () => {
     env,
   );
   assert.equal(bcastResp.status, 401);
+});
+
+test("operator notes and the scorecard marker depend on PUBLIC_MODE", async () => {
+  const read = async (path, env) =>
+    (await worker.fetch(new Request(`https://obs.shippedit.dev${path}`), env)).json();
+  const pub = makePublicEnv();
+  const priv = { ...makePublicEnv(), PUBLIC_MODE: undefined };
+  assert.deepEqual((await read("/api/cards.overall", pub)).cards[0], { target: "a|b", flag: "", note: "" });
+  assert.equal((await read("/api/cards.overall", priv)).cards[0].note, "PRIVATE NOTE");
+  assert.equal((await read("/api/meta", pub)).public_scorecard, true);
+  assert.equal((await read("/api/meta", priv)).public_scorecard, undefined);
+  const flags = await worker.fetch(new Request("https://obs.shippedit.dev/api/flags"), pub);
+  assert.equal(flags.status, 403);
 });

@@ -34,10 +34,16 @@ if mode == "write":
         "env_seen": {
             "ORCHESTRAL_AGENT_API_KEY": os.environ.get("ORCHESTRAL_AGENT_API_KEY", ""),
             "OPENROUTER_API_KEY": os.environ.get("OPENROUTER_API_KEY", ""),
-            "PI_NO_CONFIG": os.environ.get("PI_NO_CONFIG", ""),
         },
-        "usage": {"input_tokens": 120, "output_tokens": 30},
+        "argv": args,
     }))
+    usage = {"input": 100, "output": 30, "cacheRead": 20, "cacheWrite": 0,
+             "totalTokens": 150, "cost": {"total": 0.0125}}
+    print(json.dumps({"type": "message_update", "usage": usage}))
+    print(json.dumps({"type": "message_end", "message": {
+        "role": "toolResult", "content": '{"tokens": 999999}'}}))
+    print(json.dumps({"type": "message_end", "message": {
+        "role": "assistant", "usage": usage}}))
 elif mode == "sleep":
     time.sleep(60)
 else:
@@ -153,7 +159,7 @@ class PiAdapterParityTests(unittest.TestCase):
             role="worker",
             input_price_per_mtok=0.0,
             output_price_per_mtok=0.0,
-            metadata={"executor": "pi"},
+            metadata={"executor": "pi", "executor_model": "z-ai/glm-5.3-flash"},
         )
         bad_worker = ModelConfig(
             slug="agent/unknown",
@@ -166,7 +172,16 @@ class PiAdapterParityTests(unittest.TestCase):
         env = {"PATH": str(self.bin_dir), "ORCHESTRAL_AGENT_API_KEY": "agent-secret-123"}
         with patch.dict(os.environ, env, clear=True):
             adapter = launch_gate(pi_worker, task, allow_agent_exec=True, probe=True)
-            self.assertIs(adapter, ADAPTERS["pi"])
+            assert adapter is not None
+            argv = adapter.run_argv("pi", "-starts with a dash")
+            self.assertEqual(argv[argv.index("--model") + 1], "z-ai/glm-5.3-flash")
+            self.assertIn("--no-context-files", argv)
+            self.assertEqual(argv[-2:], ["--", "-starts with a dash"])
+            self.assertFalse(adapter.run_argv("pi", "@tasks/key.yaml")[-1].startswith("@"))
+            pi_worker.metadata.pop("executor_model")
+            with self.assertRaises(ExecutorPreflightError) as no_model:
+                launch_gate(pi_worker, task, allow_agent_exec=True, probe=True)
+            self.assertIn("executor_model", str(no_model.exception))
             with self.assertRaises(ExecutorPreflightError) as ctx:
                 launch_gate(bad_worker, task, allow_agent_exec=True, probe=True)
             self.assertIn("unknown executor adapter", str(ctx.exception))
@@ -184,7 +199,6 @@ class PiAdapterParityTests(unittest.TestCase):
             child_env = _minimal_env(adapter, ws)
         self.assertEqual(child_env["OPENROUTER_API_KEY"], "dedicated-agent-key")
         self.assertEqual(child_env["ORCHESTRAL_AGENT_API_KEY"], "dedicated-agent-key")
-        self.assertEqual(child_env["PI_NO_CONFIG"], "1")
         self.assertNotIn("harness-key-must-never-leak", child_env.values())
 
     def test_run_attempt_harvests_diff_parses_usage_and_redacts_secret(self) -> None:
@@ -203,7 +217,7 @@ class PiAdapterParityTests(unittest.TestCase):
             )
         self.assertEqual(res.changed_paths, ["sol.py"])
         self.assertIn("answer = 42", res.files["sol.py"])
-        self.assertEqual(res.usage, {"tokens": 150})
+        self.assertEqual(res.usage, {"input_tokens": 120, "output_tokens": 30, "usd": 0.0125})
         self.assertNotIn("dedicated-agent-key", res.transcript_text)
         self.assertNotIn("harness-key-must-never-leak", res.transcript_text)
         self.assertGreater(res.redactions, 0)

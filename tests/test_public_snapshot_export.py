@@ -8,7 +8,7 @@ from pathlib import Path
 from orchestral.config import V2_CORE_SUITE, load_group_tasks
 from orchestral.export import PUBLIC_FORBIDDEN_FIELDS, build_public_snapshot, write_public_snapshot
 from orchestral.storage import RunMeta, RunStore
-from orchestral.web.state import pairings_payload
+from orchestral.web.state import card_payload, pairings_payload, thread_context
 
 
 def _run(
@@ -75,6 +75,17 @@ class PublicSnapshotExportTests(unittest.TestCase):
             # Stray legacy non-suite task mistakenly tagged with v2-core-10
             store.index_meta(_run("stray-1", "landing-page", cost=99.0))
 
+            # A dry run, and a holdout run marked only in its manifest, never count
+            dry = _run("dry-1", self.suite[0])
+            dry.dry_run = True
+            store.index_meta(dry)
+            held_dir = Path(tmp) / "runs" / "held-1"
+            held_dir.mkdir(parents=True)
+            (held_dir / "manifest.json").write_text('{"holdout": true}', encoding="utf-8")
+            held = _run("held-1", self.suite[0])
+            held.run_dir = str(held_dir)
+            store.index_meta(held)
+
             expected = pairings_payload(store, tasks_dir="tasks", group=V2_CORE_SUITE)
             lb, cards = build_public_snapshot(store, tasks_dir="tasks", group=V2_CORE_SUITE)
 
@@ -111,6 +122,24 @@ class PublicSnapshotExportTests(unittest.TestCase):
             self.assertTrue(cards_path.exists())
             self.assertEqual(json.loads(lb_path.read_text(encoding="utf-8")), lb)
             self.assertEqual(json.loads(cards_path.read_text(encoding="utf-8")), cards)
+
+    def test_cards_never_rank_a_pairing_that_missed_a_suite_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RunStore(Path(tmp) / "runs")
+            for i, tid in enumerate(self.suite):
+                store.index_meta(_run(f"ten-{i}", tid, worker="worker/ten", passes=i % 2 == 0))
+            for i, tid in enumerate(self.suite[:9]):
+                store.index_meta(_run(f"nine-{i}", tid, worker="worker/nine"))
+            store.index_meta(_run("nine-stray", "landing-page", worker="worker/nine"))
+            for kind, target in (("group", V2_CORE_SUITE), ("pairing", "orch/pro|worker/ten")):
+                card = card_payload(store, kind, target, group=V2_CORE_SUITE,
+                                    tasks_dir="tasks", groups_file="groups.yaml")
+                assert card is not None
+                self.assertEqual(card["lens"]["selected_target"], "orch/pro|worker/ten", kind)
+                self.assertNotIn("worker/nine", card["lens"]["reason"], kind)
+                self.assertNotIn("worker/nine", card["story"]["claim"], kind)
+            ctx = thread_context(store, "group", V2_CORE_SUITE, groups_file="groups.yaml")
+            self.assertEqual(ctx["top"]["worker"], "worker/ten")
 
 
 if __name__ == "__main__":

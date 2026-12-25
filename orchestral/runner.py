@@ -298,7 +298,7 @@ class Runner:
         )
 
     def run(self, task: TaskSpec, orchestrator: ModelConfig, worker: ModelConfig, judge: ModelConfig | None = None, extra_judges: list[ModelConfig] | None = None) -> RunMeta:
-        sandbox_isolated = os.environ.get(CODE_RUNTIME_ENV) == ISOLATED_CODE_RUNTIME
+        sandbox_isolated = os.environ.get(CODE_RUNTIME_ENV, "").strip().lower() == ISOLATED_CODE_RUNTIME
         if self.run_group == V2_CORE_SUITE and not self.dry_run and task.type == "code":
             ok, reasons = check_isolated_sandbox_ready(probe=False)
             if not ok:

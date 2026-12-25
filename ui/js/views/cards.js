@@ -1,5 +1,5 @@
 import { $view } from "../dom.js";
-import { data } from "../data.js";
+import { data, isPublicScorecard } from "../data.js";
 import { setFlags } from "../flags.js";
 import { esc, fmtPct, slug } from "../util.js";
 import { stateHtml } from "../components/states.js";
@@ -59,7 +59,7 @@ export async function viewCards(params) {
   const lens = params.get("lens") || "overall";
   const flagged = params.get("flagged") === "1";
   const [catalog, flags] = await Promise.all([
-    data.cards({ group, scope, lens, flagged }), data.flags(),
+    data.cards({ group, scope, lens, flagged }), isPublicScorecard() ? [] : data.flags(),
   ]);
   setFlags(flags);
   const lenses = catalog.lenses || [];

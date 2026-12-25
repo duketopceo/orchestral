@@ -11,7 +11,7 @@ import csv
 import io
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from orchestral.config import V2_CORE_SUITE
 from orchestral.stats import PairingAggregate
@@ -63,9 +63,17 @@ def build_public_snapshot(
     snapshots match the public scorecard's exact eligibility predicate and
     all-runs cost basis (see docs/solutions/publish-surface-evidence-contract.md).
     """
+    from orchestral.web.snapshot import PublishedStore
     from orchestral.web.state import pairings_payload
 
-    payload = pairings_payload(store, tasks_dir=tasks_dir, group=group)
+    class _RealRuns(PublishedStore):
+        """Published runs minus dry runs: a dry run is not a benchmark run."""
+
+        def list_runs(self, *args: Any, limit: int | None = None, **kwargs: Any) -> list[Any]:
+            rows = [m for m in super().list_runs(*args, **kwargs) if not m.dry_run]
+            return rows if limit is None else rows[:limit]
+
+    payload = pairings_payload(cast(RunStore, _RealRuns(store)), tasks_dir=tasks_dir, group=group)
     raw_rows: list[dict[str, Any]] = [
         r for r in payload.get("rows", []) if not r.get("holdout_only")
     ]

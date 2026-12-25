@@ -198,6 +198,14 @@ export function isPublicApiPath(pathname) {
   return false;
 }
 
+// Flags and notes are the operator's private annotations.
+function withoutOperatorNotes(value) {
+  if (Array.isArray(value)) return value.map(withoutOperatorNotes);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) =>
+    [k, k === "note" || k === "flag" ? "" : withoutOperatorNotes(v)]));
+}
+
 async function handleApi(env, url) {
   const p = url.pathname;
 
@@ -238,7 +246,7 @@ async function handleApi(env, url) {
   // strings never select a key.
   const name = payloadName(p.slice("/api/".length));
   if (name === null) return json({ error: `bad key: ${p}` }, 400);
-  return serveJson(env, `api/${name}.json`, null,
+  return serveJson(env, `api/${name}.json`, env.PUBLIC_MODE === "1" ? withoutOperatorNotes : null,
     name.endsWith(".json") ? `api/${name}` : null);
 }
 

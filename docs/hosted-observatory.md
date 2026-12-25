@@ -203,6 +203,16 @@ Worker:
    WHERE ABS(COALESCE(b.cost, 0) - COALESCE(c.cost, 0)) > 0.001;
    ```
 
+## Before turning on public mode
+
+`PUBLIC_MODE = "1"` limits the Worker to the scorecard and card payloads and
+blanks the operator's flags and notes. It is off. Fix these first:
+
+- The command palette, keyboard shortcuts and card "Inspect" links still point
+  at Runs, Compare, Experiments and Models, which public mode does not serve.
+- A pairing card opened from a group's leaderboard shows all-runs numbers,
+  because hosted card payloads are not stored per group.
+
 ## What the hosted build cannot do
 
 Launch runs, start threads, flag stories, cancel jobs, estimate cost,

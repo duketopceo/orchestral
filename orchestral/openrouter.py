@@ -117,6 +117,7 @@ class OpenRouterClient:
     """
 
     supports_labels = True  # callers may pass labels= to chat()
+    supports_provider_pin = True  # callers may pass provider_pin= to chat()
 
     def __init__(
         self,
@@ -278,6 +279,7 @@ class OpenRouterClient:
         max_tokens: int = 4096,
         temperature: float = 0.4,
         labels: dict[str, Any] | None = None,
+        provider_pin: list[str] | None = None,
     ) -> dict[str, Any]:
         start = time.time()
         payload: dict[str, Any] = {
@@ -295,6 +297,19 @@ class OpenRouterClient:
                 payload["trace"] = trace
             if labels.get("run_id"):
                 payload["user"] = f"orchestral:{labels['run_id']}"
+        if provider_pin:
+            if self.provider != "openrouter":
+                raise ProviderConfigError(
+                    f"provider_pin is OpenRouter routing; this client serves "
+                    f"provider {self.provider!r}, which would ignore it")
+            # Only the pinned host, no fallback. A bare host slug still covers
+            # that host's own variants. `require_parameters` stays off: many
+            # pinned endpoints do not list `temperature`, and it would turn
+            # every call to them into a 404 instead of ignoring the parameter.
+            payload["provider"] = {
+                "order": list(provider_pin),
+                "allow_fallbacks": False,
+            }
 
         if self.use_sdk and self.provider == "openrouter" and not self.aig_token:
             data = self._chat_via_sdk(payload)

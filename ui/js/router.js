@@ -4,7 +4,7 @@
    never paints over a newer one. */
 import { $view } from "./dom.js";
 import { ApiError, isAbort, isTransient } from "./api.js";
-import { can, isHosted, setSignal } from "./data.js";
+import { can, isHosted, isPublicScorecard, setSignal } from "./data.js";
 import { stopScope } from "./poller.js";
 import { setConnection } from "./status.js";
 import { esc } from "./util.js";
@@ -18,6 +18,7 @@ import { viewCards } from "./views/cards.js";
 import { viewCompare } from "./views/compare.js";
 import { viewLeaderboard } from "./views/leaderboard.js";
 import { viewModels } from "./views/models.js";
+import { viewPricing } from "./views/pricing.js";
 import { viewNew } from "./views/new.js";
 import { viewNow } from "./views/now.js";
 import { viewRun } from "./views/run.js";
@@ -42,7 +43,7 @@ function sleep(ms, signal) {
 }
 
 function dispatch(path, params) {
-  if (isHosted()) {
+  if (isPublicScorecard()) {
     if (path === "/") return viewLeaderboard(params);
     if (!HOSTED_PUBLIC_ROUTES.has(path)) {
       return renderUnavailable({ label: "Go to Pairings", href: "#/leaderboard" });
@@ -58,6 +59,7 @@ function dispatch(path, params) {
   if (path === "/cards") return viewCards(params);
   if (path === "/card") return viewCard(params);
   if (path === "/models") return viewModels(params);
+  if (path === "/pricing") return viewPricing();
   if (path === "/new") return viewNew();
   if (path === "/about") return viewAbout(params);
   $view.innerHTML = stateHtml("nomatch", {

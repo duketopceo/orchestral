@@ -20,6 +20,7 @@ let adapter = null;
 export const meta = () => META;
 export const can = cap => !!META.capabilities?.[cap];
 export const isHosted = () => META.mode === "hosted";
+export const isPublicScorecard = () => Boolean(META.public_scorecard);
 
 /* The router sets the signal of the render in flight; every read that is not
    given its own signal inherits it, so a superseded render's responses are

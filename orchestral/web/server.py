@@ -271,7 +271,7 @@ def make_handler(obs: Observatory) -> type[BaseHTTPRequestHandler]:
                 self._static("/static/favicon.ico")
             elif path in (
                 "/runs", "/leaderboard", "/compare", "/new",
-                "/experiment", "/cards", "/card", "/models", "/about",
+                "/experiment", "/cards", "/card", "/models", "/pricing", "/about",
             ):
                 # legacy bookmarks → hash equivalents (hash isn't sent to
                 # the server, so the SPA itself must own the target path)

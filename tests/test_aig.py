@@ -206,6 +206,21 @@ class TestLabeledProvider(unittest.TestCase):
         b.chat(model="m", messages=[])
         self.assertEqual(inner.kwargs["labels"]["role"], "worker")
 
+    def test_pins_stay_per_wrapper_on_a_shared_client(self):
+        class _Pinnable(self._Inner):
+            supports_provider_pin = True
+
+        inner = _Pinnable()
+        a = LabeledProvider(inner, {"role": "orchestrator"}, provider_pin=["h1/fp8"])
+        b = LabeledProvider(inner, {"role": "worker"}, provider_pin=["h2/bf16"])
+        c = LabeledProvider(inner, {"role": "judge"})
+        a.chat(model="m", messages=[])
+        self.assertEqual(inner.kwargs["provider_pin"], ["h1/fp8"])
+        b.chat(model="m", messages=[])
+        self.assertEqual(inner.kwargs["provider_pin"], ["h2/bf16"])
+        c.chat(model="m", messages=[])
+        self.assertNotIn("provider_pin", inner.kwargs)
+
 
 if __name__ == "__main__":
     unittest.main()

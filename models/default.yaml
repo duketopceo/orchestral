@@ -17,6 +17,7 @@ models:
     role: orchestrator
     input_price_per_mtok: 2.00
     output_price_per_mtok: 10.00
+    cache_read_price_per_mtok: 0.2  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 65536
     retry_limit: 2
@@ -28,6 +29,7 @@ models:
     role: worker
     input_price_per_mtok: 0.03
     output_price_per_mtok: 0.10
+    cache_read_price_per_mtok: 0.015  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 131072
     retry_limit: 2
@@ -37,6 +39,7 @@ models:
     role: worker
     input_price_per_mtok: 0.03
     output_price_per_mtok: 0.10
+    cache_read_price_per_mtok: 0.015  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 131072
     retry_limit: 2
@@ -46,6 +49,7 @@ models:
     role: worker
     input_price_per_mtok: 0.15
     output_price_per_mtok: 0.60
+    cache_read_price_per_mtok: 0.002  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 131072
     retry_limit: 2
@@ -55,6 +59,7 @@ models:
     role: orchestrator
     input_price_per_mtok: 0.58
     output_price_per_mtok: 1.74
+    cache_read_price_per_mtok: 0.2  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 131072
 
@@ -63,6 +68,7 @@ models:
     role: worker
     input_price_per_mtok: 0.075
     output_price_per_mtok: 0.25
+    cache_read_price_per_mtok: 0.015  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 32768
     retry_limit: 2
@@ -72,6 +78,7 @@ models:
     role: worker
     input_price_per_mtok: 0.10
     output_price_per_mtok: 0.34
+    cache_read_price_per_mtok: 0.034  # list-rate from OpenRouter input_cache_read
     context: 262144
     max_tokens: 32768
     retry_limit: 2
@@ -81,6 +88,7 @@ models:
     role: worker
     input_price_per_mtok: 0.195
     output_price_per_mtok: 0.975
+    cache_read_price_per_mtok: 0.039  # list-rate from OpenRouter input_cache_read
     context: 1000000
     max_tokens: 32768
     retry_limit: 2
@@ -101,6 +109,7 @@ models:
     role: worker
     input_price_per_mtok: 0.40
     output_price_per_mtok: 2.00
+    cache_read_price_per_mtok: 0.04  # list-rate from OpenRouter input_cache_read
     context: 262144
     max_tokens: 32768
     retry_limit: 2
@@ -110,6 +119,7 @@ models:
     role: worker
     input_price_per_mtok: 0.25
     output_price_per_mtok: 1.00
+    cache_read_price_per_mtok: 0.075  # list-rate from OpenRouter input_cache_read
     context: 400000
     max_tokens: 65536
     retry_limit: 2
@@ -121,6 +131,7 @@ models:
     role: worker
     input_price_per_mtok: 0.25
     output_price_per_mtok: 1.50
+    cache_read_price_per_mtok: 0.025  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 65536
     retry_limit: 2
@@ -143,6 +154,7 @@ models:
     role: worker
     input_price_per_mtok: 1.00
     output_price_per_mtok: 5.00
+    cache_read_price_per_mtok: 0.1  # list-rate from OpenRouter input_cache_read
     context: 200000
     max_tokens: 32768
     retry_limit: 2
@@ -166,6 +178,7 @@ models:
     role: worker
     input_price_per_mtok: 0.30
     output_price_per_mtok: 2.50
+    cache_read_price_per_mtok: 0.03  # list-rate from OpenRouter input_cache_read
     context: 32768
     max_tokens: 8192
     retry_limit: 1
@@ -247,6 +260,7 @@ models:
     role: orchestrator
     input_price_per_mtok: 0.50
     output_price_per_mtok: 1.50
+    cache_read_price_per_mtok: 0.05  # list-rate from OpenRouter input_cache_read
     context: 262144
     max_tokens: 32768
 
@@ -255,6 +269,7 @@ models:
     role: reference
     input_price_per_mtok: 10.0
     output_price_per_mtok: 50.0
+    cache_read_price_per_mtok: 0.25  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 131072
     metadata:
@@ -265,6 +280,7 @@ models:
     role: reference
     input_price_per_mtok: 1.25
     output_price_per_mtok: 2.50
+    cache_read_price_per_mtok: 0.2  # list-rate from OpenRouter input_cache_read
     context: 1000000
     max_tokens: 30720
     metadata:
@@ -285,6 +301,7 @@ models:
     role: reference
     input_price_per_mtok: 4.00
     output_price_per_mtok: 20.00
+    cache_read_price_per_mtok: 0.2  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 943718
     metadata:
@@ -296,6 +313,7 @@ models:
     role: orchestrator
     input_price_per_mtok: 2.0
     output_price_per_mtok: 6.0
+    cache_read_price_per_mtok: 0.5  # list-rate from OpenRouter input_cache_read
     context: 500000
     max_tokens: 131072
     metadata:
@@ -306,6 +324,7 @@ models:
     role: orchestrator
     input_price_per_mtok: 1.6
     output_price_per_mtok: 4.8
+    cache_read_price_per_mtok: 0.5  # list-rate from OpenRouter input_cache_read
     context: 500000
     max_tokens: 131072
     metadata:
@@ -316,6 +335,7 @@ models:
     role: orchestrator
     input_price_per_mtok: 0.75
     output_price_per_mtok: 3.75
+    cache_read_price_per_mtok: 0.0825  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 65536
     metadata:
@@ -329,6 +349,7 @@ models:
     role: worker
     input_price_per_mtok: 0.20
     output_price_per_mtok: 1.20
+    cache_read_price_per_mtok: 0.02  # list-rate from OpenRouter input_cache_read
     context: 1050000
     max_tokens: 32768
     retry_limit: 2
@@ -338,6 +359,7 @@ models:
     role: worker
     input_price_per_mtok: 0.71
     output_price_per_mtok: 3.30
+    cache_read_price_per_mtok: 0.15  # list-rate from OpenRouter input_cache_read
     context: 262144
     max_tokens: 32768
     retry_limit: 2
@@ -347,6 +369,7 @@ models:
     role: worker
     input_price_per_mtok: 0.30
     output_price_per_mtok: 1.20
+    cache_read_price_per_mtok: 0.042  # list-rate from OpenRouter input_cache_read
     context: 204800
     max_tokens: 32768
     retry_limit: 2
@@ -356,6 +379,7 @@ models:
     role: worker
     input_price_per_mtok: 0.14
     output_price_per_mtok: 0.28
+    cache_read_price_per_mtok: 0.0028  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 32768
     retry_limit: 2
@@ -365,6 +389,7 @@ models:
     role: worker
     input_price_per_mtok: 0.60
     output_price_per_mtok: 2.40
+    cache_read_price_per_mtok: 0.06  # list-rate from OpenRouter input_cache_read
     context: 262144
     max_tokens: 32768
     retry_limit: 2
@@ -374,6 +399,7 @@ models:
     role: reference
     input_price_per_mtok: 2.00
     output_price_per_mtok: 10.00
+    cache_read_price_per_mtok: 0.55  # list-rate from OpenRouter input_cache_read
     context: 1050000
     max_tokens: 65536
 
@@ -384,6 +410,7 @@ models:
     role: orchestrator
     input_price_per_mtok: 0.84
     output_price_per_mtok: 2.64
+    cache_read_price_per_mtok: 0.0689  # list-rate from OpenRouter input_cache_read
     context: 1310720
     max_tokens: 32768
     retry_limit: 2
@@ -393,6 +420,7 @@ models:
     role: orchestrator
     input_price_per_mtok: 0.95
     output_price_per_mtok: 4.00
+    cache_read_price_per_mtok: 0.15  # list-rate from OpenRouter input_cache_read
     context: 262144
     max_tokens: 32768
     retry_limit: 2
@@ -402,6 +430,7 @@ models:
     role: worker
     input_price_per_mtok: 0.30
     output_price_per_mtok: 1.20
+    cache_read_price_per_mtok: 0.06  # list-rate from OpenRouter input_cache_read
     context: 1048576
     max_tokens: 32768
     retry_limit: 2
@@ -411,6 +440,7 @@ models:
     role: worker
     input_price_per_mtok: 0.083
     output_price_per_mtok: 0.33
+    cache_read_price_per_mtok: 0.0206  # list-rate from OpenRouter input_cache_read
     context: 262144
     max_tokens: 32768
     retry_limit: 2
@@ -420,6 +450,7 @@ models:
     role: worker
     input_price_per_mtok: 0.18
     output_price_per_mtok: 0.60
+    cache_read_price_per_mtok: 0.06  # list-rate from OpenRouter input_cache_read
     context: 262144
     max_tokens: 32768
     retry_limit: 2

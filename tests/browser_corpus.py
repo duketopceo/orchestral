@@ -103,7 +103,7 @@ def routes(srv: CorpusServer) -> list[str]:
     return [
         "/", "/runs", f"/run/{run_id}", "/leaderboard", "/compare",
         f"/compare?group={srv.manifest['long_group']}", "/experiment",
-        "/cards", "/card?kind=group&target=corpus-main:r0", "/models", "/new", "/about",
+        "/cards", "/card?kind=group&target=corpus-main:r0", "/models", "/pricing", "/new", "/about",
     ]
 
 

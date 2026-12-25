@@ -114,7 +114,7 @@ new hash.
   configured the suite never runs and the report records
   `runtime: "disabled"`. `ORCHESTRAL_CODE_RUNTIME=isolated` dispatches to the
   E2B-compatible adapter (`orchestral/cubeexec.py`, `pip install
-  "orchestral[e2b]"`; self-hosted CubeSandbox additionally needs `"e2b<2"` —
+  "orchestral[e2b]"`, or `"orchestral[cube]"` for self-hosted CubeSandbox —
   see the README's self-hosted section): the fileset plus `task_tests.py`
   are written into a disposable microVM and a verifier-authored runner
   executes the suite there, deriving the verdict from the unittest result

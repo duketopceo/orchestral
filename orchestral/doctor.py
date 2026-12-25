@@ -127,7 +127,7 @@ def _env_checks(result: _Result) -> dict[str, str]:
 def _sdk_check(result: _Result, domain: str) -> tuple[Any, Any, Any] | None:
     loaded = _load_sdk()
     if loaded is None:
-        result.add("e2b SDK", False, "not installed — pip install 'orchestral[e2b]'")
+        result.add("e2b SDK", False, "not installed — pip install -e '.[cube]' for CubeSandbox, '.[e2b]' for hosted E2B")
         return None
     if isinstance(loaded, str):
         result.add("e2b SDK", False, loaded)
@@ -142,7 +142,7 @@ def _sdk_check(result: _Result, domain: str) -> tuple[Any, Any, Any] | None:
         result.add(
             "e2b SDK",
             False,
-            f"v{version} — CubeSandbox serves only the v1 REST surface; pin 'e2b<2'",
+            f"v{version} — CubeSandbox serves only the v1 REST surface; pip install -e '.[cube]'",
         )
         return None
     result.add("e2b SDK", True, f"v{version}")

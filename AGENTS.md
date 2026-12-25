@@ -35,7 +35,7 @@ python3 harness.py scrub
 - Do not load or reference the user's LifeOS, TELOS, skills, or private rules.
 - Do not add unrelated dependencies. Keep the stack: Python 3.11+,
   `pyyaml`, `httpx`, `rich`. Optional extras only: `textual` ([tui]),
-  `playwright` ([shots]), `e2b` ([e2b]).
+  `playwright` ([shots]), `e2b` ([e2b], or [cube] for CubeSandbox).
   Exception: `infra/cloudflare/observatory/` is a dependency-free
   Cloudflare Worker (plain JS, `wrangler.toml`) — it stays that way;
   it mirrors snapshots, it does not reimplement `web/state.py`.

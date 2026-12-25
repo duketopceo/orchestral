@@ -457,9 +457,12 @@ class TestPinMismatches(unittest.TestCase):
 
         from orchestral.experiment import Matrix, pin_mismatches
         matrix = Matrix(name="m", orchestrators=["a/o"], workers=["a/w"], tasks=["t"])
-        run = MagicMock(config={"sent_pins": {"orchestrator": ["h1"], "worker": None}})
+        real = {"status": "finished", "dry_run": False, "passes": True}
+        run = MagicMock(config={"sent_pins": {"orchestrator": ["h1"], "worker": None}}, **real)
+        failed = MagicMock(config={"sent_pins": {"orchestrator": ["typo"]}},
+                           status="failed", dry_run=False, passes=None)
         # before pins were sent, a config pin was stored but had no effect
-        legacy = MagicMock(config={"orchestrator": {"metadata": {"provider_pin": ["h1"]}}})
+        legacy = MagicMock(config={"orchestrator": {"metadata": {"provider_pin": ["h1"]}}}, **real)
         o, w = ("orchestrator", "a/o"), ("worker", "a/w")
         with patch("orchestral.experiment.cell_runs",
                    return_value={"baseline": [run], "jev": []}):
@@ -468,6 +471,8 @@ class TestPinMismatches(unittest.TestCase):
             repinned = pin_mismatches(MagicMock(), matrix, {o: ["h1"], w: ["h2"]})
         with patch("orchestral.experiment.cell_runs", return_value={"baseline": [legacy]}):
             self.assertEqual(len(pin_mismatches(MagicMock(), matrix, {o: ["h1"], w: None})), 1)
+        with patch("orchestral.experiment.cell_runs", return_value={"baseline": [failed]}):
+            self.assertEqual(pin_mismatches(MagicMock(), matrix, {o: ["h1"], w: None}), [])
         self.assertEqual(len(unpinned), 1)
         self.assertIn("orchestrator a/o", unpinned[0])
         self.assertEqual(len(repinned), 1)

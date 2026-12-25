@@ -194,6 +194,8 @@ def pin_mismatches(
     for cell in matrix.cells:
         for runs in cell_runs(store, matrix.name, cell).values():
             for meta in runs:
+                if not (is_evidence(meta) or meta.status == "running"):
+                    continue  # e.g. every call failed on a mistyped pin
                 for role, slug in (("orchestrator", cell.orchestrator), ("worker", cell.worker)):
                     was = ((meta.config or {}).get("sent_pins") or {}).get(role) or None
                     now = pins.get((role, slug)) or None

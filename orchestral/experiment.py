@@ -184,6 +184,26 @@ def cell_runs(
     return arms
 
 
+def pin_mismatches(
+    store: RunStore, matrix: Matrix, pins: dict[tuple[str, str], list[str] | None]
+) -> list[str]:
+    """Recorded runs of this matrix whose provider pins differ from `pins`
+    ((role, slug) -> pin). Resuming over them would pool two endpoints.
+    Reads `sent_pins`: older runs stored a config pin that was never sent."""
+    out: set[str] = set()
+    for cell in matrix.cells:
+        for runs in cell_runs(store, matrix.name, cell).values():
+            for meta in runs:
+                if not (is_evidence(meta) or meta.status == "running"):
+                    continue  # e.g. every call failed on a mistyped pin
+                for role, slug in (("orchestrator", cell.orchestrator), ("worker", cell.worker)):
+                    was = ((meta.config or {}).get("sent_pins") or {}).get(role) or None
+                    now = pins.get((role, slug)) or None
+                    if was != now:
+                        out.add(f"{role} {slug}: recorded {was or 'unpinned'}, now {now or 'unpinned'}")
+    return sorted(out)
+
+
 def arm_stats(runs: list[RunMeta]) -> tuple[int, int, int]:
     """(passes, evidence_n, non_evidence) for one arm.
 

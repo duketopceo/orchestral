@@ -79,6 +79,7 @@ def models_catalog_payload(store: RunStore, models_dir: Path) -> dict[str, Any]:
             "structured": None, "free": False, "expires": None,
             "context": 0, "input_price_per_mtok": 0.0,
             "output_price_per_mtok": 0.0,
+            "cache_read_price_per_mtok": 0.0,
             "usage": u, "default": False,
             "telemetry": telemetry.get(slug) or {},
         }
@@ -101,6 +102,7 @@ def models_catalog_payload(store: RunStore, models_dir: Path) -> dict[str, Any]:
             context=m.context,
             input_price_per_mtok=m.input_price_per_mtok,
             output_price_per_mtok=m.output_price_per_mtok,
+            cache_read_price_per_mtok=m.cache_read_price_per_mtok,
         ))
 
     # `~`-prefixed entries in models/*.yaml are skipped by load_models

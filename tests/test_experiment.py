@@ -577,8 +577,7 @@ class TestCmdRecover(unittest.TestCase):
         # endpoints, or the slot refills on whatever host OpenRouter picks
         rid = self._orphan(stale=True, config={
             "seed": 42, "planner": "raw",
-            "orchestrator": {"slug": "o/m", "metadata": {"provider_pin": ["hostA/fp8"]}},
-            "worker": {"slug": "w/m", "metadata": {"provider_pin": ["hostB/bf16"]}},
+            "sent_pins": {"orchestrator": ["hostA/fp8"], "worker": ["hostB/bf16"]},
         })
         fake = _meta(run_id="new1", run_dir="/tmp/new1")
         with (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
@@ -590,11 +589,23 @@ class TestCmdRecover(unittest.TestCase):
         self.assertEqual(orch.metadata["provider_pin"], ["hostA/fp8"])
         self.assertEqual(worker.metadata["provider_pin"], ["hostB/bf16"])
 
+    def test_unpinned_orphan_does_not_pick_up_a_newer_config_pin(self):
+        rid = self._orphan(stale=True)
+        pinned = harness.ModelConfig(slug="x", name="x", role="worker", input_price_per_mtok=1,
+                                     output_price_per_mtok=1, metadata={"provider_pin": ["h"]})
+        with (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+              patch.dict(os.environ, {"OPENROUTER_API_KEY": "x"}),
+              patch("harness._model_from_arg", return_value=pinned),
+              patch("harness.Runner") as mock_runner):
+            mock_runner.return_value.run.return_value = _meta(run_id="new1", run_dir="/tmp/new1")
+            harness.cmd_recover(self._args(rid, dry_run=False))
+        for model in mock_runner.return_value.run.call_args.args[1:3]:
+            self.assertNotIn("provider_pin", model.metadata)
+
     def test_partial_pin_keeps_the_other_roles_stored_pin(self):
         rid = self._orphan(stale=True, config={
             "seed": 42, "planner": "raw",
-            "orchestrator": {"slug": "o/m", "metadata": {"provider_pin": ["hostA/fp8"]}},
-            "worker": {"slug": "w/m", "metadata": {"provider_pin": ["hostB/bf16"]}},
+            "sent_pins": {"orchestrator": ["hostA/fp8"], "worker": ["hostB/bf16"]},
         })
         args = self._args(rid, dry_run=False)
         args.pin, args.pin_from, args.pin_map = ["w/m=hostC/fp8"], None, {"w/m": "hostC/fp8"}

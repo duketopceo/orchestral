@@ -339,6 +339,11 @@ class Runner:
             "timeout_seconds": float(
                 task.metadata.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS
             ),
+            # what chat() sends, as opposed to pins merely present in a config
+            "sent_pins": {
+                "orchestrator": (orchestrator.metadata or {}).get("provider_pin"),
+                "worker": (worker.metadata or {}).get("provider_pin"),
+            },
             "orchestrator": orchestrator.to_dict(),
             "worker": worker.to_dict(),
         }

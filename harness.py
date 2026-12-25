@@ -134,14 +134,18 @@ def _media_worker_blocker(tasks: Iterable[TaskSpec]) -> str | None:
     return None
 
 
-def _refuse_mixed_pins(args: argparse.Namespace, tasks: Iterable[TaskSpec]) -> None:
+def _refuse_mixed_pins(
+    args: argparse.Namespace, tasks: Iterable[TaskSpec], workers: Iterable[ModelConfig]
+) -> None:
     """One worker instance serves every task of a batch or matrix, so mixing
-    media and other tasks would leave the other tasks' worker unpinned."""
-    if getattr(args, "pin_map", None) is None:
+    media and other tasks would leave the other tasks' worker unpinned.
+    A pin is in use from the flags or from a worker's own model config."""
+    if getattr(args, "pin_map", None) is None and not any(
+            (w.metadata or {}).get("provider_pin") for w in workers):
         return
     media = {t.type in MEDIA_TASK_TYPES for t in tasks}
     if len(media) > 1:
-        print("--pin/--pin-from: image/video tasks cannot pin their worker; "
+        print("provider pins: image/video tasks cannot pin their worker; "
               "launch them separately from the other tasks", file=sys.stderr)
         sys.exit(1)
 
@@ -165,6 +169,14 @@ def _pin_exemption(m: ModelConfig, blocked: str | None) -> str | None:
     return blocked
 
 
+def _with_pin(m: ModelConfig, pin: list[str] | None) -> ModelConfig:
+    """`m` with exactly this provider pin, or with none."""
+    metadata = {k: v for k, v in (m.metadata or {}).items() if k != "provider_pin"}
+    if pin:
+        metadata["provider_pin"] = list(pin)
+    return replace(m, metadata=metadata)
+
+
 def _pin_models(
     args: argparse.Namespace,
     *models: ModelConfig,
@@ -174,12 +186,14 @@ def _pin_models(
     loaded pin map. With --pin-from, a model with no pin fails the launch
     before any call, except exempt models (see `_pin_exemption`): those run
     unpinned, ignore a roster entry, and exit 1 on an explicit --pin.
+    A pin set in the model config itself is dropped from exempt models too.
     `blocked` maps a position in `models` to the reason that instance's
     path cannot send a pin. The judge never comes through here."""
     pins = getattr(args, "pin_map", None)
-    if pins is None:
-        return list(models)
     blocked = blocked or {}
+    if pins is None:
+        return [_with_pin(m, None) if _pin_exemption(m, blocked.get(i)) else m
+                for i, m in enumerate(models)]
     overrides = parse_pin_overrides(getattr(args, "pin", None) or [])
     out: list[ModelConfig] = []
     missing: list[str] = []
@@ -187,7 +201,7 @@ def _pin_models(
     for i, m in enumerate(models):
         why = _pin_exemption(m, blocked.get(i))
         if why:
-            out.append(m)
+            out.append(_with_pin(m, None))
             if m.slug in overrides:
                 refused.append(f"{m.slug} ({why})")
             else:
@@ -195,7 +209,7 @@ def _pin_models(
             continue
         pin = pins.get(m.slug)
         if pin:
-            out.append(replace(m, metadata={**(m.metadata or {}), "provider_pin": [pin]}))
+            out.append(_with_pin(m, [pin]))
         else:
             out.append(m)
             if getattr(args, "pin_from", None):
@@ -212,14 +226,6 @@ def _pin_models(
         print(f"--pin: model(s) not in this run: {', '.join(stray)}", file=sys.stderr)
         sys.exit(1)
     return out
-
-
-def _restore_pin(model: ModelConfig, stored: Any) -> ModelConfig:
-    """Carry a stored run config's provider pin onto a re-resolved model."""
-    pin = ((stored or {}).get("metadata") or {}).get("provider_pin") if isinstance(stored, dict) else None
-    if not pin:
-        return model
-    return replace(model, metadata={**(model.metadata or {}), "provider_pin": list(pin)})
 
 
 def _slugs_from_arg(arg: str) -> list[str]:
@@ -451,7 +457,7 @@ def _check_provider_envs(args: argparse.Namespace, *models: ModelConfig | None) 
     problems: list[str] = []
     pinned = sorted({m.slug for m in models if m and (m.metadata or {}).get("provider_pin")})
     if pinned and _aig_compat_url():
-        print("warning: provider pins through the AI Gateway are unverified; unset "
+        print("warning: provider pins through the Cloudflare gateway are unverified; unset "
               f"ORCHESTRAL_AIG_GATEWAY to be sure they apply: {', '.join(pinned)}", file=sys.stderr)
     for m in models:
         if m is None:
@@ -871,13 +877,14 @@ def cmd_recover(args: argparse.Namespace) -> None:
     task = load_task(task_path)
     _check_egress_gate(args, task, dry_run=bool(meta.dry_run))
     cfg = meta.config or {}
-    # The replacement keeps the orphan's own endpoints; pin flags land on top,
-    # so a --pin for one role leaves the other role's stored pin alone.
+    # The replacement keeps the orphan's own routing, pinned or not; pin flags
+    # land on top, so a --pin for one role leaves the other role's alone.
+    sent = cfg.get("sent_pins") or {}
     orchestrator, worker = _pin_models(
         args,
-        _restore_pin(_model_from_arg(meta.orchestrator, args.models_dir, known),
-                     cfg.get("orchestrator")),
-        _restore_pin(_model_from_arg(meta.worker, args.models_dir, known), cfg.get("worker")),
+        _with_pin(_model_from_arg(meta.orchestrator, args.models_dir, known),
+                  sent.get("orchestrator")),
+        _with_pin(_model_from_arg(meta.worker, args.models_dir, known), sent.get("worker")),
         blocked=_worker_blocked(task))
     orchestrator = replace(orchestrator, role="orchestrator")
     worker = _apply_retry_limit(replace(worker, role="worker"), args)
@@ -1056,11 +1063,12 @@ def cmd_batch(args: argparse.Namespace) -> None:
             paths.append(p)
 
     batch_specs = [load_task(p) for p in paths]
-    _refuse_mixed_pins(args, batch_specs)
+    batch_worker = _model_from_arg(args.worker, args.models_dir, known)
+    _refuse_mixed_pins(args, batch_specs, [batch_worker])
     orchestrator, worker = _pin_models(
         args,
         _model_from_arg(args.orchestrator, args.models_dir, known),
-        _model_from_arg(args.worker, args.models_dir, known),
+        batch_worker,
         blocked=_worker_blocked(*batch_specs))
     orchestrator = replace(orchestrator, role="orchestrator")
     worker = _apply_retry_limit(replace(worker, role="worker"), args)
@@ -1157,7 +1165,8 @@ def cmd_experiment(args: argparse.Namespace) -> None:
     keys = list(dict.fromkeys(
         [("orchestrator", s) for s in matrix.orchestrators]
         + [("worker", s) for s in matrix.workers]))
-    _refuse_mixed_pins(args, tasks.values())
+    _refuse_mixed_pins(args, tasks.values(), [
+        resolve_model(s, args.models_dir, known) for s in matrix.workers])
     media = _media_worker_blocker(tasks.values())
     exp_blocked = (
         {i: media for i, (role, _) in enumerate(keys) if role == "worker"} if media else None)

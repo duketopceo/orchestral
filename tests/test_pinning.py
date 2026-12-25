@@ -399,6 +399,42 @@ class TestMediaWorkerNeverPinned(unittest.TestCase):
             self.assertIn("google/gemini-2.5-flash-image runs unpinned", err.getvalue())
 
 
+class TestConfigPins(unittest.TestCase):
+    """A pin written in models/*.yaml follows the same rules as a flag."""
+
+    def _model(self, slug, **metadata):
+        return ModelConfig(slug=slug, name="m", role="worker", input_price_per_mtok=1,
+                           output_price_per_mtok=1,
+                           metadata={"provider_pin": ["hostA/fp8"], **metadata})
+
+    def test_exempt_models_lose_a_config_pin_with_and_without_flags(self):
+        models = [self._model("acme/orch"), self._model("openrouter/auto"),
+                  self._model("local/m", provider="openai", base_url="http://localhost:1/v1"),
+                  self._model("acme/img")]
+        for pin_map in (None, {"acme/orch": "hostA/fp8"}):
+            args = _args(pin_map=pin_map)
+            with redirect_stderr(io.StringIO()):
+                out = harness._pin_models(args, *models, blocked={3: "media"})
+            self.assertEqual([(m.metadata or {}).get("provider_pin") for m in out],
+                             [["hostA/fp8"], None, None, None])
+
+    def test_mixed_tasks_with_a_config_pinned_worker_are_refused(self):
+        tasks = [MagicMock(type="image"), MagicMock(type="code")]
+        plain = harness._with_pin(self._model("acme/w"), None)
+        harness._refuse_mixed_pins(_args(), tasks, [plain])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            harness._refuse_mixed_pins(_args(), tasks, [self._model("acme/w")])
+
+    def test_runs_record_the_pins_they_send(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = _args(runs_dir=tmp, pin=["acme/orch=hostA/fp8"])
+            with redirect_stdout(io.StringIO()):
+                harness.cmd_run(args)
+            run = RunStore(tmp).list_runs(limit=None)[0]
+        self.assertEqual(run.config["sent_pins"],
+                         {"orchestrator": ["hostA/fp8"], "worker": None})
+
+
 class TestGatewayWarning(unittest.TestCase):
     def test_pinned_launch_through_the_gateway_warns(self):
         from unittest.mock import patch
@@ -421,15 +457,17 @@ class TestPinMismatches(unittest.TestCase):
 
         from orchestral.experiment import Matrix, pin_mismatches
         matrix = Matrix(name="m", orchestrators=["a/o"], workers=["a/w"], tasks=["t"])
-        run = MagicMock(config={
-            "orchestrator": {"metadata": {"provider_pin": ["h1"]}},
-            "worker": {"metadata": {}}})
+        run = MagicMock(config={"sent_pins": {"orchestrator": ["h1"], "worker": None}})
+        # before pins were sent, a config pin was stored but had no effect
+        legacy = MagicMock(config={"orchestrator": {"metadata": {"provider_pin": ["h1"]}}})
         o, w = ("orchestrator", "a/o"), ("worker", "a/w")
         with patch("orchestral.experiment.cell_runs",
                    return_value={"baseline": [run], "jev": []}):
             self.assertEqual(pin_mismatches(MagicMock(), matrix, {o: ["h1"], w: None}), [])
             unpinned = pin_mismatches(MagicMock(), matrix, {o: None, w: None})
             repinned = pin_mismatches(MagicMock(), matrix, {o: ["h1"], w: ["h2"]})
+        with patch("orchestral.experiment.cell_runs", return_value={"baseline": [legacy]}):
+            self.assertEqual(len(pin_mismatches(MagicMock(), matrix, {o: ["h1"], w: None})), 1)
         self.assertEqual(len(unpinned), 1)
         self.assertIn("orchestrator a/o", unpinned[0])
         self.assertEqual(len(repinned), 1)

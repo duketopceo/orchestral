@@ -188,16 +188,14 @@ def pin_mismatches(
     store: RunStore, matrix: Matrix, pins: dict[tuple[str, str], list[str] | None]
 ) -> list[str]:
     """Recorded runs of this matrix whose provider pins differ from `pins`
-    ((role, slug) -> pin). Resuming over them would pool two endpoints."""
+    ((role, slug) -> pin). Resuming over them would pool two endpoints.
+    Reads `sent_pins`: older runs stored a config pin that was never sent."""
     out: set[str] = set()
     for cell in matrix.cells:
         for runs in cell_runs(store, matrix.name, cell).values():
             for meta in runs:
                 for role, slug in (("orchestrator", cell.orchestrator), ("worker", cell.worker)):
-                    stored = (meta.config or {}).get(role)
-                    if not isinstance(stored, dict):
-                        continue
-                    was = (stored.get("metadata") or {}).get("provider_pin") or None
+                    was = ((meta.config or {}).get("sent_pins") or {}).get(role) or None
                     now = pins.get((role, slug)) or None
                     if was != now:
                         out.add(f"{role} {slug}: recorded {was or 'unpinned'}, now {now or 'unpinned'}")

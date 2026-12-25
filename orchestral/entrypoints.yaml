@@ -361,6 +361,9 @@ entry_points:
 - name: /new
   kind: http_route
   via: path literal in orchestral/web/server.py:Handler methods
+- name: /pricing
+  kind: http_route
+  via: path literal in orchestral/web/server.py:Handler methods
 - name: /run
   kind: http_route
   via: path literal in orchestral/web/server.py:Handler methods
@@ -404,6 +407,9 @@ entry_points:
   kind: js_view
   via: router.js import
 - name: views/now.js::viewNow
+  kind: js_view
+  via: router.js import
+- name: views/pricing.js::viewPricing
   kind: js_view
   via: router.js import
 - name: views/run.js::viewRun

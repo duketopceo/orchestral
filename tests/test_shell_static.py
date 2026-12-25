@@ -125,10 +125,10 @@ class TestShellMarkup(unittest.TestCase):
         rail = HTML.split('id="nav"', 1)[1].split("</nav>", 1)[0]
         labels = re.findall(r"<span class=\"nav-label\">([^<]+)</span>", rail)
         self.assertEqual(labels, ["Now", "Runs", "Pairings", "Compare", "Experiments",
-                                  "Publish", "Models", "New run", "Guide"])
+                                  "Publish", "Models", "Pricing", "New run", "Guide"])
         routes = re.findall(r'data-route="([^"]+)"', rail)
         self.assertEqual(routes, ["/", "/runs", "/leaderboard", "/compare", "/experiment",
-                                  "/cards", "/models", "/new", "/about"])
+                                  "/cards", "/models", "/pricing", "/new", "/about"])
 
     def test_every_nav_link_has_an_icon_and_the_landmarks_are_named(self) -> None:
         self.assertIn('aria-label="Primary"', HTML)

@@ -205,6 +205,7 @@ class TestMotionBrowser(sb._Browser):
         pg.wait_for_selector("#view .skeleton .skel-row", state="attached")
         self.assertIsNone(pg.get_attribute("#view", "data-ready"))
         skel = pg.evaluate("[...document.querySelectorAll('#view .skel-row')].map(r => r.getBoundingClientRect().height)")
+        skel = [round(h, 2) for h in skel]  # Chromium reports sub-pixel float noise
         self.assertGreaterEqual(len(skel), 6)
         self.assertEqual(len(set(skel)), 1, skel)
         self.assertEqual(pg.get_attribute("#view .skeleton", "aria-hidden"), "true")
@@ -213,6 +214,7 @@ class TestMotionBrowser(sb._Browser):
         pg.unroute("**/api/runs*")
         pg.wait_for_selector("#view[data-ready='ok'] #runs-body tr")
         final = pg.evaluate("[...document.querySelectorAll('#runs-body tr')].slice(0, 8).map(r => r.getBoundingClientRect().height)")
+        final = [round(h, 2) for h in final]
         self.assertEqual(set(final), {skel[0]}, (skel, final))
         self.assertEqual(pg.locator("#view .skeleton").count(), 0)
         self.assertEqual(self.errors, [])

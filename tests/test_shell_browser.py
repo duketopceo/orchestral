@@ -19,7 +19,7 @@ except ImportError:
 
 NAV = [("Now", "#/"), ("Runs", "#/runs"), ("Pairings", "#/leaderboard"),
        ("Compare", "#/compare"), ("Experiments", "#/experiment"), ("Publish", "#/cards"),
-       ("Models", "#/models"), ("New run", "#/new"), ("Guide", "#/about")]
+       ("Models", "#/models"), ("Pricing", "#/pricing"), ("New run", "#/new"), ("Guide", "#/about")]
 
 
 @unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
@@ -196,6 +196,33 @@ class TestKeyboard(_Base):
         self.assertEqual(pg.evaluate("document.activeElement.className"), "skip-link")
         pg.keyboard.press("Enter")
         self.assertEqual(pg.evaluate("document.activeElement.id"), "main")
+
+    def test_pricing_ranks_rated_models_first_and_survives_a_bad_saved_mix(self):
+        rows = [
+            {"slug": "x/unrated", "name": "Unrated", "input_price_per_mtok": 0.1,
+             "output_price_per_mtok": 0.1, "cache_read_price_per_mtok": 0},
+            {"slug": "x/rated", "name": "<b>Rated</b>", "input_price_per_mtok": 2,
+             "output_price_per_mtok": 10, "cache_read_price_per_mtok": 0.1},
+            {"slug": "x/image", "name": "Image", "input_price_per_mtok": 1,
+             "output_price_per_mtok": 1, "cache_read_price_per_mtok": 0.1,
+             "modalities": ["image"]},
+        ]
+        models = [{"source": "configured", "executor": False, "modalities": [], **r} for r in rows]
+        pg = self.page(1440, 900)
+        pg.route("**/api/models-catalog*", lambda r: r.fulfill(
+            status=200, content_type="application/json", body=json.dumps({"models": models})))
+        pg.add_init_script("localStorage.setItem('orch.pricing.mix', 'junk')")
+        self.open(pg, "/pricing")
+        text = pg.locator("#px-rows tr").all_inner_texts()
+        self.assertEqual(len(text), 2, text)
+        self.assertIn("<b>Rated</b>", text[0])
+        self.assertIn("$0.197", text[0])
+        self.assertIn("up to", text[1])
+        self.assertIn("not ranked", text[1])
+        pg.locator("#px-mix").fill("0")
+        first = pg.locator("#px-rows tr").first.inner_text()
+        self.assertIn("Unrated", first)
+        self.assertNotIn("up to", first)
 
     def test_g_sequences_navigate(self):
         pg = self.open(self.page())

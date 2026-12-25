@@ -485,7 +485,7 @@ class TestHttpRoutes(unittest.TestCase):
         opener = urllib.request.build_opener(_NoRedirect())
         for path in (
             "/runs", "/leaderboard", "/compare", "/new",
-            "/experiment", "/cards", "/card", "/models", "/about",
+            "/experiment", "/cards", "/card", "/models", "/pricing", "/about",
         ):
             req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}")
             try:

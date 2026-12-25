@@ -98,7 +98,11 @@ manifest records any withheld file.
   dropped only inside a `metadata` object, because that name is also the
   llm-call count in `metrics.json` and `cost.json`, and a gate that deletes
   measurement evidence is a worse failure than a leak. The report writers already
-  omit these values, so this is the gate for runs written by an older harness.
+  omit most of these values, so this is the gate for runs written by an older
+  harness. Repo-suite (v4-wide) reports echo the hidden `fail_to_pass` names, so
+  `fail_to_pass`, `test_files`, `reference`, `reference_text` and
+  `reference_files` are dropped too. The hosted snapshot builder renders every
+  per-run key, including on its no-`run_ids` path, from this scrubbed copy.
 - **Replaces `llm_call` bodies.** `input.messages` and `output.content` are
   dropped from published events; `messages_withheld` and `content_withheld`
   record the size that was removed. Cost, latency, token counts, model identity,
@@ -111,6 +115,31 @@ manifest records any withheld file.
   fields are separate lists: an omitted file is absent from the tree, a withheld
   field is a hole inside a file that was published.
 
+- **Withholds hidden-suite error text.** In a repo-suite execution report,
+  `output_tail`, `error` and `member_results_error` are replaced by their length,
+  and every entry in that report's `errors` and `errors_was` lists is replaced
+  by a marker. JSON that cannot be parsed and names an answer key is blocked; a
+  JSONL line like that is replaced by its length.
+- **Expands `artifact.zip` into text files.** A readable `artifact.zip` is not
+  copied; its approved text members are written under `artifact/` in the
+  scrubbed run, each through the same redaction and answer-key rules as any
+  other text file. Approved extensions are in `ARTIFACT_TEXT_EXTS`
+  (`.py`, `.md`, `.json`, `.html`, and similar source and config types). The
+  caps are `ARTIFACT_MEMBER_MAX_BYTES` per member, `ARTIFACT_TOTAL_MAX_BYTES`
+  in all and `ARTIFACT_MAX_MEMBERS` members; sizes are enforced on the bytes
+  read, not on the size the archive declares. A member is withheld, listed by
+  name only, when it has an unapproved extension, is binary, non-UTF-8, a
+  nested archive or a symbolic link, has an unsafe path (`../`, absolute),
+  cannot be read or scrubbed, has a path that needs redaction or that clashes
+  with another member, exceeds a cap, is named like an answer key (`reference.*`, `expected.*`,
+  `solution.*`, `test_*`, `conftest.py`), sits under a `tests/`-style
+  directory, or carries the hidden-test markers `fail_to_pass` or
+  `test_member_`. The archive is recorded in the run's `scrub_withheld` as
+  `artifact.zip` with status `withheld`, the `expanded` member names and the
+  `withheld_members` with a reason each. This is not `scrub_blocked`, so a run
+  whose only withheld items are the expanded archive and its listed members does
+  not make `scrub` exit non-zero. An archive that cannot be read as a zip is
+  still blocked.
 - **Redacts** in text/JSON/JSONL: OpenRouter/OpenAI/Anthropic/Groq/xAI/Google/
   GitHub/AWS-shaped keys, `Bearer` tokens, PEM private keys, URL userinfo
   (`https://user:pass@host`), internal hostnames (`.internal`, `.corp`, `.lan`,
@@ -119,7 +148,8 @@ manifest records any withheld file.
 - **Fails closed for opaque content.** These are withheld rather than copied,
   because redaction cannot see inside them and a generated file could carry a
   secret straight into `runs-pub/`:
-  - archives by extension — `.zip`, `.gz`, `.tar`, `.7z`, `.bz2`, `.xz`, `.rar`;
+  - archives by extension — `.zip`, `.gz`, `.tar`, `.7z`, `.bz2`, `.xz`, `.rar`
+    (the one exception is a readable `artifact.zip`, expanded as described above);
   - archives by content, so a renamed archive is still withheld — ZIP, gzip,
     bzip2, xz, 7z, RAR, and POSIX tar headers;
   - databases — `.db`, `.sqlite`, `.sqlite3`, `.mdb`, `.accdb`, `.dbf`, plus any

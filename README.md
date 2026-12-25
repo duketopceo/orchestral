@@ -14,6 +14,25 @@ A big model plans and delegates. Small models write the code. We measure whether
 cheap planners + cheap workers produce good output at tiny cost, or whether you
 need a frontier orchestrator to squeeze quality out of budget workers.
 
+Licensed under [AGPL-3.0](LICENSE).
+
+## Result: 14 of 16 passes for under two cents
+
+`deepseek/deepseek-v4-flash-0731` orchestrating `z-ai/glm-5.3-flash`, 4 tasks x
+4 replicates, mechanical verdict with no LLM judge:
+
+| Run group | Passed | Failures |
+|---|---|---|
+| Before [#211](https://github.com/duketopceo/orchestral/pull/211) | 11/16 (69%) | 4 `api-order-lookup` runs returned a top-level JSON list plan; 1 other |
+| After #211 (`planner-fix-2026-11-10`) | **14/16 (88%)** | 2 `constraint-product-blurb` validation misses |
+
+The after group cost $0.0162 in total on OpenRouter, or $0.0012 per pass. Its 4
+`api-order-lookup` passes came from the orchestrator alone, with no worker call.
+The two groups are separate random draws and were not provider-pinned
+([#179](https://github.com/duketopceo/orchestral/issues/179)), so the gap is not
+a controlled estimate of the fix alone.
+[Measurement record](https://github.com/duketopceo/portfolio-hub/blob/main/docs/measurements/2026-11-10-positioning-proof.md).
+
 ## The core question
 
 Does the quality of the final output depend more on:
@@ -71,17 +90,20 @@ Other providers work via `metadata` on the model config, see
 
 ## Quickstart
 
+Repeat the result above. With Python 3.11+ and `OPENROUTER_API_KEY` set, this
+makes 16 paid runs, about $0.02 in total:
+
 ```bash
-orchestral init                    # create runs/ + SQLite index
-orchestral run --task landing-page-coffee \
-    --orchestrator deepseek/deepseek-v4-flash-0731 \
-    --worker z-ai/glm-5.3-flash --dry-run   # no API calls, sample data
-orchestral run --task landing-page-coffee \
-    --orchestrator deepseek/deepseek-v4-flash-0731 \
-    --worker z-ai/glm-5.3-flash             # real run
-orchestral report                  # table of stored runs
-orchestral dashboard               # reports/dashboard.html
+git clone https://github.com/duketopceo/orchestral && cd orchestral &&
+python3 -m venv .venv && . .venv/bin/activate && pip install -e . &&
+orchestral batch \
+    --batch-tasks constraint-product-blurb needle-deploy-token extract-invoice api-order-lookup \
+    --orchestrator deepseek/deepseek-v4-flash-0731 --worker z-ai/glm-5.3-flash \
+    --replicates 4 --no-judge --group repro --max-cost 1
 ```
+
+Add `--dry-run` to try it with sample data and no API calls. After a real run,
+`orchestral report --groups` shows the pass rate and cost per task.
 
 `python harness.py ...` works identically if you prefer not to install.
 
@@ -336,7 +358,8 @@ Implemented task types: **HTML page generation**, **image generation**
 (OpenRouter Images API), **video generation** (OpenRouter Videos API ,
 submit/poll/download; `--judge` is skipped for video runs), **multi-file
 projects** (workers return a JSON file set, merged into a reproducible
-`artifact.zip`; archives are never published by `scrub`), **code tasks**
+`artifact.zip`; `scrub` never publishes the archive, only its approved text
+members after redaction), **code tasks**
 (same file-set contract; hidden `metadata.tests` execute through the
 isolated runtime's verifier runner, score = fraction of tests passed,
 replicates give pass@k), and **constraint tasks** (workers produce text under hard

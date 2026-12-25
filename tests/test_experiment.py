@@ -590,6 +590,23 @@ class TestCmdRecover(unittest.TestCase):
         self.assertEqual(orch.metadata["provider_pin"], ["hostA/fp8"])
         self.assertEqual(worker.metadata["provider_pin"], ["hostB/bf16"])
 
+    def test_partial_pin_keeps_the_other_roles_stored_pin(self):
+        rid = self._orphan(stale=True, config={
+            "seed": 42, "planner": "raw",
+            "orchestrator": {"slug": "o/m", "metadata": {"provider_pin": ["hostA/fp8"]}},
+            "worker": {"slug": "w/m", "metadata": {"provider_pin": ["hostB/bf16"]}},
+        })
+        args = self._args(rid, dry_run=False)
+        args.pin, args.pin_from, args.pin_map = ["w/m=hostC/fp8"], None, {"w/m": "hostC/fp8"}
+        with (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+              patch.dict(os.environ, {"OPENROUTER_API_KEY": "x"}),
+              patch("harness.Runner") as mock_runner):
+            mock_runner.return_value.run.return_value = _meta(run_id="new1", run_dir="/tmp/new1")
+            harness.cmd_recover(args)
+        orch, worker = mock_runner.return_value.run.call_args.args[1:3]
+        self.assertEqual(orch.metadata["provider_pin"], ["hostA/fp8"])
+        self.assertEqual(worker.metadata["provider_pin"], ["hostC/fp8"])
+
     def test_dry_run_recover_leaves_slot_open(self):
         # a preview must not claim the slot — the aborted flag is the
         # cross-process record, and writing it would brick real recovery

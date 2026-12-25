@@ -58,6 +58,7 @@ from orchestral.experiment import (
     Cell,
     cell_state,
     load_matrix,
+    pin_mismatches,
     rep_target,
     resolve_matrix_tasks,
     run_experiment,
@@ -80,7 +81,7 @@ from orchestral.pins import PinError, is_router, load_pin_csv, parse_pin_overrid
 from orchestral.planners import available_prompt_variants, load_prompt_variant
 from orchestral.pricing import DEFAULT_DRIFT_THRESHOLD, pricing_drift
 from orchestral.privacy import scrub_all
-from orchestral.providers import provider_for, provider_key
+from orchestral.providers import _aig_compat_url, provider_for, provider_key
 from orchestral.reporter import generate_dashboard, generate_html_report, model_history
 from orchestral.runner import Runner
 from orchestral.stats import (
@@ -133,6 +134,18 @@ def _media_worker_blocker(tasks: Iterable[TaskSpec]) -> str | None:
     return None
 
 
+def _refuse_mixed_pins(args: argparse.Namespace, tasks: Iterable[TaskSpec]) -> None:
+    """One worker instance serves every task of a batch or matrix, so mixing
+    media and other tasks would leave the other tasks' worker unpinned."""
+    if getattr(args, "pin_map", None) is None:
+        return
+    media = {t.type in MEDIA_TASK_TYPES for t in tasks}
+    if len(media) > 1:
+        print("--pin/--pin-from: image/video tasks cannot pin their worker; "
+              "launch them separately from the other tasks", file=sys.stderr)
+        sys.exit(1)
+
+
 def _worker_blocked(*tasks: TaskSpec) -> dict[int, str]:
     """`blocked` for an (orchestrator, worker) `_pin_models` call."""
     why = _media_worker_blocker(tasks)
@@ -177,6 +190,8 @@ def _pin_models(
             out.append(m)
             if m.slug in overrides:
                 refused.append(f"{m.slug} ({why})")
+            else:
+                print(f"note: {m.slug} runs unpinned: {why}", file=sys.stderr)
             continue
         pin = pins.get(m.slug)
         if pin:
@@ -434,6 +449,10 @@ def _check_provider_envs(args: argparse.Namespace, *models: ModelConfig | None) 
         return
     missing_env: set[str] = set()
     problems: list[str] = []
+    pinned = sorted({m.slug for m in models if m and (m.metadata or {}).get("provider_pin")})
+    if pinned and _aig_compat_url():
+        print("warning: provider pins through the AI Gateway are unverified; unset "
+              f"ORCHESTRAL_AIG_GATEWAY to be sure they apply: {', '.join(pinned)}", file=sys.stderr)
     for m in models:
         if m is None:
             continue
@@ -852,16 +871,14 @@ def cmd_recover(args: argparse.Namespace) -> None:
     task = load_task(task_path)
     _check_egress_gate(args, task, dry_run=bool(meta.dry_run))
     cfg = meta.config or {}
+    # The replacement keeps the orphan's own endpoints; pin flags land on top,
+    # so a --pin for one role leaves the other role's stored pin alone.
     orchestrator, worker = _pin_models(
         args,
-        _model_from_arg(meta.orchestrator, args.models_dir, known),
-        _model_from_arg(meta.worker, args.models_dir, known),
+        _restore_pin(_model_from_arg(meta.orchestrator, args.models_dir, known),
+                     cfg.get("orchestrator")),
+        _restore_pin(_model_from_arg(meta.worker, args.models_dir, known), cfg.get("worker")),
         blocked=_worker_blocked(task))
-    if getattr(args, "pin_map", None) is None:
-        # no pin flags: the replacement keeps the orphan's own endpoints
-        orchestrator, worker = (
-            _restore_pin(m, cfg.get(role)) for m, role in
-            ((orchestrator, "orchestrator"), (worker, "worker")))
     orchestrator = replace(orchestrator, role="orchestrator")
     worker = _apply_retry_limit(replace(worker, role="worker"), args)
     _check_provider_envs(args, orchestrator, worker, judge, *extra_judges)
@@ -1038,11 +1055,13 @@ def cmd_batch(args: argparse.Namespace) -> None:
                 raise FileNotFoundError(f"No task found for id '{t}' in {args.tasks_dir}")
             paths.append(p)
 
+    batch_specs = [load_task(p) for p in paths]
+    _refuse_mixed_pins(args, batch_specs)
     orchestrator, worker = _pin_models(
         args,
         _model_from_arg(args.orchestrator, args.models_dir, known),
         _model_from_arg(args.worker, args.models_dir, known),
-        blocked=_worker_blocked(*[load_task(p) for p in paths]))
+        blocked=_worker_blocked(*batch_specs))
     orchestrator = replace(orchestrator, role="orchestrator")
     worker = _apply_retry_limit(replace(worker, role="worker"), args)
     _check_egress_gate(args, *(load_task(path) for path in paths))
@@ -1138,6 +1157,7 @@ def cmd_experiment(args: argparse.Namespace) -> None:
     keys = list(dict.fromkeys(
         [("orchestrator", s) for s in matrix.orchestrators]
         + [("worker", s) for s in matrix.workers]))
+    _refuse_mixed_pins(args, tasks.values())
     media = _media_worker_blocker(tasks.values())
     exp_blocked = (
         {i: media for i, (role, _) in enumerate(keys) if role == "worker"} if media else None)
@@ -1147,6 +1167,13 @@ def cmd_experiment(args: argparse.Namespace) -> None:
             args, *[resolve_model(s, args.models_dir, known) for _, s in keys],
             blocked=exp_blocked),
         strict=True))
+    changed = pin_mismatches(store, matrix, {
+        key: (m.metadata or {}).get("provider_pin") for key, m in models.items()})
+    if changed:
+        print("experiment: this matrix already has runs on other endpoints; resuming would "
+              "mix them in one comparison. Use the original pins, or rename the matrix.\n  "
+              + "\n  ".join(changed), file=sys.stderr)
+        sys.exit(1)
     _check_egress_gate(args, *tasks.values())
     _check_provider_envs(
         args,

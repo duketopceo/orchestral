@@ -70,7 +70,6 @@ class TestPayload(unittest.TestCase):
         self.assertEqual(bodies[0]["provider"], {
             "order": ["deepinfra/fp8"],
             "allow_fallbacks": False,
-            "require_parameters": True,
         })
 
     def test_no_pin_no_provider_key(self):
@@ -373,6 +372,68 @@ class TestMediaWorkerNeverPinned(unittest.TestCase):
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
                 harness.cmd_batch(args)
             self.assertEqual(ctx.exception.code, 1)
+
+
+    def test_mixed_batch_refuses_roster_pins_instead_of_dropping_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [
+                _row("acme/orch", "hostA/fp8"),
+                _row("google/gemini-2.5-flash-image", "hostW/fp8")])
+            args = _args(
+                runs_dir=tmp, worker="google/gemini-2.5-flash-image",
+                batch_dir=None, batch_tasks=["code-fizzbuzz", "image-hero-coffee"],
+                pin_from=roster)
+            err = io.StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                harness.cmd_batch(args)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("launch them separately", err.getvalue())
+            self.assertEqual(RunStore(tmp).list_runs(limit=None), [])
+
+    def test_unpinned_media_worker_is_announced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roster = _write_roster(tmp, [_row("acme/orch", "hostA/fp8")])
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                harness.cmd_run(self._image_args(tmp, pin_from=roster))
+            self.assertIn("google/gemini-2.5-flash-image runs unpinned", err.getvalue())
+
+
+class TestGatewayWarning(unittest.TestCase):
+    def test_pinned_launch_through_the_gateway_warns(self):
+        from unittest.mock import patch
+        plain = ModelConfig(slug="acme/orch", name="o", role="orchestrator",
+                            input_price_per_mtok=1, output_price_per_mtok=1)
+        pinned = harness.replace(plain, metadata={"provider_pin": ["hostA/fp8"]})
+        env = {"OPENROUTER_API_KEY": "x", "ORCHESTRAL_AIG_GATEWAY": "acct/gw"}
+        for model, expected in ((plain, False), (pinned, True)):
+            err = io.StringIO()
+            with patch.dict("os.environ", env), redirect_stderr(err):
+                harness._check_provider_envs(_args(dry_run=False), model)
+            self.assertEqual("unverified" in err.getvalue(), expected)
+
+
+class TestPinMismatches(unittest.TestCase):
+    """Resuming a matrix must not pool runs from different endpoints."""
+
+    def test_only_changed_pins_are_reported(self):
+        from unittest.mock import patch
+
+        from orchestral.experiment import Matrix, pin_mismatches
+        matrix = Matrix(name="m", orchestrators=["a/o"], workers=["a/w"], tasks=["t"])
+        run = MagicMock(config={
+            "orchestrator": {"metadata": {"provider_pin": ["h1"]}},
+            "worker": {"metadata": {}}})
+        o, w = ("orchestrator", "a/o"), ("worker", "a/w")
+        with patch("orchestral.experiment.cell_runs",
+                   return_value={"baseline": [run], "jev": []}):
+            self.assertEqual(pin_mismatches(MagicMock(), matrix, {o: ["h1"], w: None}), [])
+            unpinned = pin_mismatches(MagicMock(), matrix, {o: None, w: None})
+            repinned = pin_mismatches(MagicMock(), matrix, {o: ["h1"], w: ["h2"]})
+        self.assertEqual(len(unpinned), 1)
+        self.assertIn("orchestrator a/o", unpinned[0])
+        self.assertEqual(len(repinned), 1)
+        self.assertIn("worker a/w", repinned[0])
 
 
 def _pin_client(content: str) -> MagicMock:

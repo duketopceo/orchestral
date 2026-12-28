@@ -115,6 +115,16 @@ class TestDoctorEnvChecks(unittest.TestCase):
             self.assertIsNotNone(_sdk_check(hosted, "e2b.dev"))
             self.assertFalse(hosted.failed)
 
+    def test_missing_sdk_hint_works_with_and_without_a_clone(self) -> None:
+        for domain, extra in (("cube.app", "cube"), ("", "cube"), ("e2b.dev", "e2b")):
+            with self.subTest(domain=domain), \
+                    patch("orchestral.doctor._load_sdk", return_value=None):
+                result = _Result()
+                self.assertIsNone(_sdk_check(result, domain))
+                detail = result.failed[0].detail
+                self.assertIn(f"-e '.[{extra}]' from the repository root", detail)
+                self.assertIn(f"'orchestral[{extra}] @ git+https://", detail)
+
     def test_doctor_exit_code(self) -> None:
         # No env + no probe request: every required env check fails -> 1.
         with patch.dict(os.environ, {}, clear=True):

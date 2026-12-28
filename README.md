@@ -253,8 +253,9 @@ handle can leave the sandbox until its configured timeout reaps it.
 ### Self-hosted CubeSandbox endpoints
 
 - **SDK constraint:** CubeAPI serves only the E2B v1 REST surface, install
-  with `pip install -e ".[cube]"`. A default resolve picks v2.x,
-  whose `/v2/sandboxes` calls get a 405.
+  with `pip install -e ".[cube]"` from the repository root, or without a clone
+  `pip install "orchestral[cube] @ git+https://github.com/duketopceo/orchestral"`.
+  A default resolve picks v2.x, whose `/v2/sandboxes` calls get a 405.
 - **Host shapes:** the SDK builds `api.<domain>` for the control plane and
   `<port>-<sandbox-id>.<domain>` for envd. Wildcard DNS for `*.<domain>` and a
   locally trusted CA are prerequisites.
@@ -272,9 +273,11 @@ handle can leave the sandbox until its configured timeout reaps it.
 - **TLS:** `SSL_CERT_FILE` must *append* the local CA to the system bundle,
   not replace it, it applies process-wide (including model API calls), so
   prefer a narrowly-scoped CA.
-- **Egress:** `allow_internet_access=False` is honored by hosted E2B but
-  ignored by CubeAPI (verified: a guest reached pypi.org). On self-hosted
-  installs egress denial must come from CubeEgress or the host firewall.
+- **Egress:** CubeSandbox v0.7.2 honors `allow_internet_access=False`; an
+  earlier install ignored it. Do not rely on the flag alone: build the template
+  with `--allow-internet-access=false --deny-out-cidr 0.0.0.0/0`, which stays
+  closed even when a caller asks for internet access. The v3 and v4 tasks
+  install from a bundled wheelhouse and need no network.
   `harness.py doctor` proves it (a required check) and the harness refuses
   oracle-bearing tasks until it has.
 

@@ -67,6 +67,7 @@ _PROBE_TIMEOUT = 90.0
 # Hosted E2B's default domain; any other domain is a self-hosted deployment
 # and (as of CubeSandbox) serves only the v1 REST surface.
 _HOSTED_DOMAIN = "e2b.dev"
+_REPO_URL = "git+https://github.com/duketopceo/orchestral"
 
 
 @dataclass
@@ -124,10 +125,20 @@ def _env_checks(result: _Result) -> dict[str, str]:
     return {"domain": domain, "key": key, "template": template or "code-interpreter"}
 
 
+def _install_hint(extra: str) -> str:
+    """Install command for an SDK extra, from a clone and without one."""
+    return (
+        f"pip install -e '.[{extra}]' from the repository root, or "
+        f"pip install 'orchestral[{extra}] @ {_REPO_URL}'"
+    )
+
+
 def _sdk_check(result: _Result, domain: str) -> tuple[Any, Any, Any] | None:
     loaded = _load_sdk()
     if loaded is None:
-        result.add("e2b SDK", False, "not installed — pip install -e '.[cube]' for CubeSandbox, '.[e2b]' for hosted E2B")
+        extra = "e2b" if domain == _HOSTED_DOMAIN else "cube"
+        target = "hosted E2B" if extra == "e2b" else "CubeSandbox"
+        result.add("e2b SDK", False, f"not installed, for {target}: {_install_hint(extra)}")
         return None
     if isinstance(loaded, str):
         result.add("e2b SDK", False, loaded)
@@ -142,7 +153,7 @@ def _sdk_check(result: _Result, domain: str) -> tuple[Any, Any, Any] | None:
         result.add(
             "e2b SDK",
             False,
-            f"v{version} — CubeSandbox serves only the v1 REST surface; pip install -e '.[cube]'",
+            f"v{version} — CubeSandbox serves only the v1 REST surface; {_install_hint('cube')}",
         )
         return None
     result.add("e2b SDK", True, f"v{version}")
@@ -261,7 +272,7 @@ def _probe_egress(loaded: tuple[Any, Any, Any], template: str) -> tuple[str, str
     literal IP. Returns (state, detail) with state "closed", "open" or
     "unknown". The sandbox is created with the adapter's own
     ``allow_internet_access=False`` so the verdict describes the sandbox real
-    runs get (hosted E2B honors the flag; CubeAPI ignores it). Only curl
+    runs get (hosted E2B honors the flag; older CubeAPI installs ignore it). Only curl
     refusals on both probes count as closed; a create failure, a missing curl
     or any other exit cannot tell, so it is unknown."""
     sandbox_cls, _timeout_exc, command_exit = loaded

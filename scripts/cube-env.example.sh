@@ -33,5 +33,6 @@ export SSL_CERT_FILE="$HOME/.local/share/cube/ca-bundle.pem"
 
 # Sandbox template alias on the node (optional; adapter default is
 # code-interpreter). Create it with the deployment's tooling, e.g.:
-#   cubemastercli tpl create-from-image --with-cube-ca=false ...
+#   cubemastercli tpl create-from-image --with-cube-ca=false \
+#       --allow-internet-access=false --deny-out-cidr 0.0.0.0/0 ...
 export ORCHESTRAL_CUBE_TEMPLATE=code-interpreter

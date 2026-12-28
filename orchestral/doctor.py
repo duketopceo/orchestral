@@ -10,7 +10,7 @@ rather than a look-alike.
 
 Exit code is 0 only when every required check passes. The guest-egress probe
 is tri-state (closed, open, unknown) and required when the isolated runtime is
-configured: CubeSandbox ignores ``allow_internet_access``, so only curl
+configured: some CubeSandbox installs ignore ``allow_internet_access``, so only curl
 refusals from inside a sandbox prove egress is denied. Two probes run, one by
 hostname and one to a literal IP; closed needs the IP probe refused (exit 7 or
 28) and the hostname probe refused or unresolved (exit 6, 7 or 28), because a
@@ -45,6 +45,7 @@ from orchestral.cubeexec import (
     _sdk_call,
     run_unittest_suite,
 )
+from orchestral.extras import install_hint
 from orchestral.openrouter import DEFAULT_BASE_URL
 
 OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY"
@@ -64,10 +65,9 @@ _PROBE_IP_URL = "https://1.1.1.1"
 _KEY_TRANSPORT: httpx.BaseTransport | None = None
 
 _PROBE_TIMEOUT = 90.0
-# Hosted E2B's default domain; any other domain is a self-hosted deployment
+# Hosted E2B's domains; any other domain is a self-hosted deployment
 # and (as of CubeSandbox) serves only the v1 REST surface.
-_HOSTED_DOMAIN = "e2b.dev"
-_REPO_URL = "git+https://github.com/duketopceo/orchestral"
+_HOSTED_DOMAINS = frozenset({"e2b.dev", "e2b.app"})
 
 
 @dataclass
@@ -115,7 +115,7 @@ def _env_checks(result: _Result) -> dict[str, str]:
         required=False,
     )
     # certifi ignores the OS trust store — a self-signed domain needs the var
-    self_hosted = bool(domain) and domain != _HOSTED_DOMAIN
+    self_hosted = bool(domain) and domain not in _HOSTED_DOMAINS
     result.add(
         "SSL_CERT_FILE",
         bool(cert) or not self_hosted,
@@ -125,20 +125,16 @@ def _env_checks(result: _Result) -> dict[str, str]:
     return {"domain": domain, "key": key, "template": template or "code-interpreter"}
 
 
-def _install_hint(extra: str) -> str:
-    """Install command for an SDK extra, from a clone and without one."""
-    return (
-        f"pip install -e '.[{extra}]' from the repository root, or "
-        f"pip install 'orchestral[{extra}] @ {_REPO_URL}'"
-    )
-
-
 def _sdk_check(result: _Result, domain: str) -> tuple[Any, Any, Any] | None:
     loaded = _load_sdk()
     if loaded is None:
-        extra = "e2b" if domain == _HOSTED_DOMAIN else "cube"
-        target = "hosted E2B" if extra == "e2b" else "CubeSandbox"
-        result.add("e2b SDK", False, f"not installed, for {target}: {_install_hint(extra)}")
+        if not domain:
+            detail = "not installed; set E2B_DOMAIN, then re-run doctor for the matching install command"
+        elif domain in _HOSTED_DOMAINS:
+            detail = f"not installed, for hosted E2B: {install_hint('e2b')}"
+        else:
+            detail = f"not installed, for CubeSandbox: {install_hint('cube')}"
+        result.add("e2b SDK", False, detail)
         return None
     if isinstance(loaded, str):
         result.add("e2b SDK", False, loaded)
@@ -147,13 +143,13 @@ def _sdk_check(result: _Result, domain: str) -> tuple[Any, Any, Any] | None:
         version = importlib.metadata.version("e2b")
     except importlib.metadata.PackageNotFoundError:
         version = "unknown"
-    self_hosted = bool(domain) and domain != _HOSTED_DOMAIN
+    self_hosted = bool(domain) and domain not in _HOSTED_DOMAINS
     major = int(version.split(".", 1)[0]) if version[:1].isdigit() else 0
     if self_hosted and major >= 2:
         result.add(
             "e2b SDK",
             False,
-            f"v{version} — CubeSandbox serves only the v1 REST surface; {_install_hint('cube')}",
+            f"v{version} — CubeSandbox serves only the v1 REST surface; {install_hint('cube')}",
         )
         return None
     result.add("e2b SDK", True, f"v{version}")

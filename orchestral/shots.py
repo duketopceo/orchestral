@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
+from orchestral.extras import git_install, install_hint
+
 
 class ScreenshotUnavailable(Exception):
     """Raised when Playwright or its browser binaries are not installed.
@@ -41,7 +43,7 @@ class CaptureError(Exception):
 
 
 INSTALL_COMMAND = {
-    "playwright_missing": "pip install 'orchestral[shots]' && playwright install chromium",
+    "playwright_missing": f"{git_install('shots')} && playwright install chromium",
     "chromium_missing": "playwright install chromium",
 }
 
@@ -95,7 +97,7 @@ def _import_playwright():
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
         raise ScreenshotUnavailable(
-            "playwright is not installed (pip install 'orchestral[shots]')",
+            f"playwright is not installed ({install_hint('shots')})",
             code="playwright_missing") from exc
     return sync_playwright
 

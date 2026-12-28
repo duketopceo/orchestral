@@ -131,7 +131,7 @@ passed" before any paid run.
 git clone https://github.com/duketopceo/orchestral && cd orchestral
 scripts/bootstrap-venv.sh .venv-orch          # venv matching the CI gate
 . .venv-orch/bin/activate
-pip install -e ".[e2b]" "e2b<2"               # CubeAPI serves only the v1 surface
+pip install -e ".[cube]"                      # CubeAPI serves only the v1 surface
 python harness.py fixtures fetch              # pinned repo fixtures for v3/v4 tasks
 cp scripts/cube-env.example.sh scripts/cube-env.sh   # fill in real values
 . scripts/cube-env.sh
@@ -157,7 +157,7 @@ hour, or after pointing at a different endpoint.
 | `guest egress  unknown` | The probe could not tell: sandbox create failed, the template has no `curl`, or the two probes disagreed (for example a DNS failure by name while the IP probe got no clean refusal) | Fix the create error shown, or add `curl` to the template; unknown counts as a failure |
 | `OpenRouter key  OPENROUTER_API_KEY unset` | No key in the environment | Export the key |
 | `OpenRouter key  key endpoint answered HTTP 401` | Key rejected or revoked | Use a valid key |
-| `e2b SDK  v2.x ... pin 'e2b<2'` | A default install resolved e2b 2.x | `pip install "e2b<2"` |
+| `e2b SDK  v2.x ... CubeSandbox serves only the v1 REST surface` | The `[e2b]` extra resolved e2b 2.x | `pip install -e ".[cube]"` |
 | `SSL_CERT_FILE  unset` | Self-hosted domain with a local CA | Point it at a bundle with system CAs plus the local CA |
 
 ## Commands
@@ -232,7 +232,7 @@ declared primary axis. Matrices are committed under `experiments/`, see
 Live code-task verification is fail-closed: hidden suites do not run unless an
 isolated runtime is configured, and host subprocess execution is never a
 fallback. Set `ORCHESTRAL_CODE_RUNTIME=isolated` to dispatch to the
-E2B-compatible adapter (`pip install "orchestral[e2b]"`), self-hosted
+E2B-compatible adapter (`pip install "orchestral[e2b]"`, or `[cube]`), self-hosted
 CubeSandbox or hosted E2B, chosen by the SDK's own `E2B_DOMAIN`/`E2B_API_KEY`
 contract; `ORCHESTRAL_CUBE_TEMPLATE` selects the sandbox template.
 `scripts/cube-env.example.sh` documents the full env contract, copy it to
@@ -253,7 +253,7 @@ handle can leave the sandbox until its configured timeout reaps it.
 ### Self-hosted CubeSandbox endpoints
 
 - **SDK constraint:** CubeAPI serves only the E2B v1 REST surface, install
-  with `pip install "orchestral[e2b]" "e2b<2"`. A default resolve picks v2.x,
+  with `pip install -e ".[cube]"`. A default resolve picks v2.x,
   whose `/v2/sandboxes` calls get a 405.
 - **Host shapes:** the SDK builds `api.<domain>` for the control plane and
   `<port>-<sandbox-id>.<domain>` for envd. Wildcard DNS for `*.<domain>` and a

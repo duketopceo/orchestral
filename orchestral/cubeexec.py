@@ -295,7 +295,8 @@ def run_unittest_suite(
         return report
     if sdk is None:
         report["error"] = (
-            "e2b SDK not installed — `pip install orchestral[e2b]` "
+            "e2b SDK not installed — `pip install orchestral[cube]` for "
+            "CubeSandbox or `orchestral[e2b]` for hosted E2B "
             "or unset ORCHESTRAL_CODE_RUNTIME"
         )
         return report
@@ -520,7 +521,8 @@ def run_repo_suite(
         return report
     if sdk is None:
         report["error"] = (
-            "e2b SDK not installed — `pip install orchestral[e2b]` "
+            "e2b SDK not installed — `pip install orchestral[cube]` for "
+            "CubeSandbox or `orchestral[e2b]` for hosted E2B "
             "or unset ORCHESTRAL_CODE_RUNTIME"
         )
         return report

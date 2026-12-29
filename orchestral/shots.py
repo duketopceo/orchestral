@@ -45,7 +45,7 @@ class CaptureError(Exception):
 # Shown by `serve`, which only runs from a clone (`ui/` is not packaged), so this
 # must stay editable: a git install would replace the clone and lose the UI.
 INSTALL_COMMAND = {
-    "playwright_missing": "pip install -e '.[shots]' && playwright install chromium",
+    "playwright_missing": "pip install -e '.[shots]' from the repository root, then playwright install chromium",
     "chromium_missing": "playwright install chromium",
 }
 

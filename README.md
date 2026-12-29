@@ -70,7 +70,12 @@ pip install -e .            # from a clone
 pip install "orchestral @ git+https://github.com/duketopceo/orchestral"  # or straight from git
 pip install -e .[shots]     # optional: screenshot capture (playwright)
 pip install -e .[dev]       # optional: ruff + mypy + the [tui] extra
+pip install -e .[e2b]       # optional: isolated code runtime (hosted E2B or CubeSandbox)
+pip install -e .[cube]      # optional: same runtime, e2b SDK pinned to v1 for CubeSandbox
 ```
+
+Without a clone, name the same extra in the git install, for example
+`pip install 'orchestral[e2b] @ git+https://github.com/duketopceo/orchestral'`.
 
 `.venv` in a clone is shared by every concurrent run, and `pip install -e .`
 in it is a cross-run mutation. For gate work, build a throwaway venv per run:
@@ -273,10 +278,12 @@ handle can leave the sandbox until its configured timeout reaps it.
 - **TLS:** `SSL_CERT_FILE` must *append* the local CA to the system bundle,
   not replace it, it applies process-wide (including model API calls), so
   prefer a narrowly-scoped CA.
-- **Egress:** CubeSandbox v0.7.2 honors `allow_internet_access=False`; an
-  earlier install ignored it. Do not rely on the flag alone: build the template
-  with `--allow-internet-access=false --deny-out-cidr 0.0.0.0/0`, which stays
-  closed even when a caller asks for internet access. The v3 and v4 tasks
+- **Egress:** Current CubeSandbox releases honor `allow_internet_access=False`;
+  earlier installs ignored it. Do not rely on the flag alone: build the template
+  with `--allow-internet-access=false --deny-out-cidr 0.0.0.0/0`. That deny
+  covers callers that only set `allow_internet_access=True`; a caller that adds
+  its own `allow_out` entries can still open a destination, because CubeVS
+  checks allows before denies. The v3 and v4 tasks
   install from a bundled wheelhouse and need no network.
   `harness.py doctor` proves it (a required check) and the harness refuses
   oracle-bearing tasks until it has.

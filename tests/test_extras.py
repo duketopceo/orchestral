@@ -10,7 +10,8 @@ from orchestral.extras import REPO_URL, git_install, install_hint
 
 ROOT = Path(__file__).resolve().parent.parent
 _BARE = re.compile(
-    r"""(?:pip3?|pipx)\s+install\s+(?:-\S+\s+)*["'`]?orchestral(?![\w/-])(?!(?:\[[^\]]*\])?\s*@)""")
+    r"""(?:pip3?|pipx)\s+install\b[^\n`;|&]*?"""
+    r"""(?<![\w/.-])["'`]?orchestral(?![\w/.-])(?!(?:\[[^\]]*\])?["'`]?\s*@)""")
 
 
 class TestInstallHints(unittest.TestCase):
@@ -25,9 +26,11 @@ class TestInstallHints(unittest.TestCase):
 
     def test_no_bare_pypi_install_in_code_or_docs(self) -> None:
         for bad in ("pip install orchestral[cube] ", "(pip install 'orchestral[tui]')", 'pip install "orchestral[e2b]"`,',
-                    "pip install -U orchestral", "pipx install orchestral"):
+                    "pip install -U orchestral", "pipx install orchestral",
+                    "pip install rich orchestral[shots]", "pip install --target /tmp/venv orchestral[shots]"):
             self.assertRegex(bad, _BARE)
-        for good in (git_install("cube"), "pip install -e '.[cube]'", "pip install orchestral-other"):
+        for good in (git_install("cube"), "pip install -e '.[cube]'", "pip install orchestral-other",
+                     "pip install 'orchestral[e2b] @ git+https://github.com/duketopceo/orchestral'"):
             self.assertNotRegex(good, _BARE)
         files = [*ROOT.glob("orchestral/**/*.py"), *ROOT.glob("ui/js/**/*.js"), *ROOT.glob("scripts/*.*"),
                  ROOT / "harness.py", ROOT / "README.md", ROOT / "AGENTS.md",

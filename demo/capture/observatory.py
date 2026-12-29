@@ -255,7 +255,11 @@ def record_beat(browser: Any, base: str, cfg: dict[str, Any], beat: dict[str, An
         "viewport": {"width": vw, "height": vh}, "device_scale_factor": 1,
         "color_scheme": "light", "locale": "en-US", "timezone_id": "UTC",
     }
-    if not dry_run:
+    if dry_run:
+        # Dry run measures rects with no settle pause, so the SPA entrance lift
+        # would still be mid-flight; measure the settled layout instead.
+        kw["reduced_motion"] = "reduce"
+    else:
         raw_dir = out / "raw" / beat["id"]
         raw_dir.mkdir(parents=True, exist_ok=True)
         kw.update(record_video_dir=str(raw_dir), record_video_size={"width": video["width"], "height": video["height"]})

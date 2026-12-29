@@ -1098,6 +1098,9 @@ html[data-capture="1"] .skip-link { display: none; }
 html[data-capture="1"] #shell { display: block; min-height: 0; }
 html[data-capture="1"] #main { padding: 0; }
 html[data-capture="1"] #view { max-width: none; }
+/* The capture view must be still from the first frame: crossfade() already skips
+   captures, and the entrance lift would otherwise move the card mid-screenshot. */
+html[data-capture="1"] #view > * { animation: none; }
 @media (max-width: 960px) {
   .pub-split, .pub-editor { grid-template-columns: minmax(0, 1fr); }
   .pub-side { max-width: none; }

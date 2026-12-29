@@ -285,14 +285,18 @@ class TestRunDetailBrowser(unittest.TestCase):
         self.assertRegex(pg.inner_text("#tab-events"), r"Events\s+\d+")
         pg.focus("#tab-artifact")
         pg.keyboard.press("ArrowRight")
-        pg.wait_for_function("location.hash.includes('tab=events')")
+        # The hash update re-renders the view asynchronously and restores focus
+        # via refocusTab afterwards. Until then the old tablist still holds
+        # focus, so wait for the new tab to be both selected and focused.
+        pg.wait_for_function(
+            "location.hash.includes('tab=events') && document.activeElement?.id === 'tab-events'"
+            " && !!document.querySelector('#tab-events[aria-selected=\"true\"]')")
         pg.wait_for_selector("#ev-wrap")
         self.assertEqual(pg.evaluate("document.activeElement.id"), "tab-events")
         pg.keyboard.press("ArrowRight")
-        pg.wait_for_function("location.hash.includes('tab=calls')")
-        # The hash update triggers an async re-render that restores focus via
-        # refocusTab afterwards — End only works once a tab is active again.
-        pg.wait_for_function("document.activeElement?.id === 'tab-calls'")
+        pg.wait_for_function(
+            "location.hash.includes('tab=calls') && document.activeElement?.id === 'tab-calls'"
+            " && !!document.querySelector('#tab-calls[aria-selected=\"true\"]')")
         pg.keyboard.press("End")
         pg.wait_for_function("location.hash.includes('tab=manifest')")
         pg.wait_for_selector("#tab-manifest[aria-selected='true']")

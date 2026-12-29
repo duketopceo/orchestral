@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 import httpx
 
 from orchestral.costs import token_usage_from_raw
+from orchestral.extras import install_hint
 
 MAX_RETRIES = 3
 BASE_RETRY_DELAY_SECONDS = 1.0
@@ -255,7 +256,7 @@ class OpenRouterClient:
             from openrouter import OpenRouter  # type: ignore[import-not-found]
         except ImportError as exc:
             raise ProviderConfigError(
-                "openrouter SDK is not installed — pip install 'orchestral[sdk]'"
+                f"openrouter SDK is not installed: {install_hint('sdk')}"
             ) from exc
         # `usage` is an HTTP-only switch: the SDK has no such argument and
         # always returns usage and cost.

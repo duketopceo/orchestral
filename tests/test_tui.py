@@ -269,7 +269,7 @@ class TestGateEnvironment(unittest.TestCase):
             )
 
 
-@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install 'orchestral[tui]')")
+@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install -e '.[tui]')")
 class TestStatusBar(unittest.TestCase):
     """`_render_text` must never read an attribute the class does not assign.
 
@@ -331,7 +331,7 @@ class TestStatusBar(unittest.TestCase):
         self.assertNotIn("j3", text)
 
 
-@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install 'orchestral[tui]')")
+@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install -e '.[tui]')")
 class TestAppPilot(unittest.IsolatedAsyncioTestCase):
     async def _pump(self, app, pilot, until, timeout=5.0):
         """Wait for a condition with real time for thread workers."""
@@ -665,7 +665,7 @@ class TestVerdictLabels(unittest.TestCase):
             self.assertEqual(verdict_cell(("", "-", "ink-3"), stage).plain, "-")
 
 
-@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install 'orchestral[tui]')")
+@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install -e '.[tui]')")
 class TestScoreTheme(unittest.IsolatedAsyncioTestCase):
     def test_both_themes_derive_every_role_from_tokens(self):
         from orchestral.tui.theme import THEME_NAMES, build_theme
@@ -702,7 +702,7 @@ class TestScoreTheme(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.theme, "orchestral-stage")
 
 
-@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install 'orchestral[tui]')")
+@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install -e '.[tui]')")
 class TestScoreTables(unittest.IsolatedAsyncioTestCase):
     async def _table(self, app, pilot):
         from textual.widgets import DataTable
@@ -908,7 +908,7 @@ class TestSpendParity(unittest.TestCase):
         asyncio.run(go())
 
 
-@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install 'orchestral[tui]')")
+@unittest.skipUnless(HAS_TEXTUAL, "textual not installed (pip install -e '.[tui]')")
 class TestScreenshots(unittest.IsolatedAsyncioTestCase):
     """Render each theme at 80 and 120 columns; SVG goes to ORCH_TUI_SHOTS when set."""
 

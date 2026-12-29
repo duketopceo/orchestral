@@ -70,7 +70,12 @@ pip install -e .            # from a clone
 pip install "orchestral @ git+https://github.com/duketopceo/orchestral"  # or straight from git
 pip install -e .[shots]     # optional: screenshot capture (playwright)
 pip install -e .[dev]       # optional: ruff + mypy + the [tui] extra
+pip install -e .[e2b]       # optional: isolated code runtime (hosted E2B or CubeSandbox)
+pip install -e .[cube]      # optional: same runtime, e2b SDK pinned to v1 for CubeSandbox
 ```
+
+Without a clone, name the same extra in the git install, for example
+`pip install 'orchestral[e2b] @ git+https://github.com/duketopceo/orchestral'`.
 
 `.venv` in a clone is shared by every concurrent run, and `pip install -e .`
 in it is a cross-run mutation. For gate work, build a throwaway venv per run:
@@ -118,9 +123,9 @@ passed" before any paid run.
 - A self-hosted CubeSandbox you control, with wildcard DNS for its domain, a
   locally trusted CA, and a sandbox template (see
   [Self-hosted CubeSandbox endpoints](#self-hosted-cubesandbox-endpoints)).
-- Guest egress denied at the deployment (the CubeEgress deny or a host
-  firewall rule). The sandbox ignores the SDK's `allow_internet_access=False`
-  request, so only the deployment can close it. v4-wide tasks install from a
+- Guest egress denied in the sandbox template or the deployment. Some
+  CubeSandbox installs ignore the SDK's `allow_internet_access=False` request,
+  so do not rely on it alone. v4-wide tasks install from a
   bundled wheelhouse and need no network.
 - An OpenRouter key whose data-policy settings allow the hosts the pinned
   providers run on, set as `OPENROUTER_API_KEY`.
@@ -153,11 +158,11 @@ hour, or after pointing at a different endpoint.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `guest egress  OPEN` | The deployment lets guests reach the internet | Deny egress at the deployment, then re-run doctor |
+| `guest egress  OPEN` | The deployment lets guests reach the internet | Deny egress in the template or the deployment, then re-run doctor |
 | `guest egress  unknown` | The probe could not tell: sandbox create failed, the template has no `curl`, or the two probes disagreed (for example a DNS failure by name while the IP probe got no clean refusal) | Fix the create error shown, or add `curl` to the template; unknown counts as a failure |
 | `OpenRouter key  OPENROUTER_API_KEY unset` | No key in the environment | Export the key |
 | `OpenRouter key  key endpoint answered HTTP 401` | Key rejected or revoked | Use a valid key |
-| `e2b SDK  v2.x ... CubeSandbox serves only the v1 REST surface` | The `[e2b]` extra resolved e2b 2.x | `pip install -e ".[cube]"` |
+| `e2b SDK  v2.x ... CubeSandbox serves only the v1 REST surface` | The `[e2b]` extra resolved e2b 2.x | `pip install -e ".[cube]"` from a clone, or `pip install "orchestral[cube] @ git+https://github.com/duketopceo/orchestral"` |
 | `SSL_CERT_FILE  unset` | Self-hosted domain with a local CA | Point it at a bundle with system CAs plus the local CA |
 
 ## Commands
@@ -232,7 +237,7 @@ declared primary axis. Matrices are committed under `experiments/`, see
 Live code-task verification is fail-closed: hidden suites do not run unless an
 isolated runtime is configured, and host subprocess execution is never a
 fallback. Set `ORCHESTRAL_CODE_RUNTIME=isolated` to dispatch to the
-E2B-compatible adapter (`pip install "orchestral[e2b]"`, or `[cube]`), self-hosted
+E2B-compatible adapter (the `cube` or `e2b` extra, see [Install](#install)), self-hosted
 CubeSandbox or hosted E2B, chosen by the SDK's own `E2B_DOMAIN`/`E2B_API_KEY`
 contract; `ORCHESTRAL_CUBE_TEMPLATE` selects the sandbox template.
 `scripts/cube-env.example.sh` documents the full env contract, copy it to
@@ -253,8 +258,9 @@ handle can leave the sandbox until its configured timeout reaps it.
 ### Self-hosted CubeSandbox endpoints
 
 - **SDK constraint:** CubeAPI serves only the E2B v1 REST surface, install
-  with `pip install -e ".[cube]"`. A default resolve picks v2.x,
-  whose `/v2/sandboxes` calls get a 405.
+  with `pip install -e ".[cube]"` from the repository root, or without a clone
+  `pip install "orchestral[cube] @ git+https://github.com/duketopceo/orchestral"`.
+  A default resolve picks v2.x, whose `/v2/sandboxes` calls get a 405.
 - **Host shapes:** the SDK builds `api.<domain>` for the control plane and
   `<port>-<sandbox-id>.<domain>` for envd. Wildcard DNS for `*.<domain>` and a
   locally trusted CA are prerequisites.
@@ -272,9 +278,13 @@ handle can leave the sandbox until its configured timeout reaps it.
 - **TLS:** `SSL_CERT_FILE` must *append* the local CA to the system bundle,
   not replace it, it applies process-wide (including model API calls), so
   prefer a narrowly-scoped CA.
-- **Egress:** `allow_internet_access=False` is honored by hosted E2B but
-  ignored by CubeAPI (verified: a guest reached pypi.org). On self-hosted
-  installs egress denial must come from CubeEgress or the host firewall.
+- **Egress:** Current CubeSandbox releases honor `allow_internet_access=False`;
+  earlier installs ignored it. Do not rely on the flag alone: build the template
+  with `--allow-internet-access=false --deny-out-cidr 0.0.0.0/0`. That deny
+  covers callers that only set `allow_internet_access=True`; a caller that adds
+  its own `allow_out` entries can still open a destination, because CubeVS
+  checks allows before denies. The v3 and v4 tasks
+  install from a bundled wheelhouse and need no network.
   `harness.py doctor` proves it (a required check) and the harness refuses
   oracle-bearing tasks until it has.
 
@@ -309,7 +319,7 @@ are skipped unless `--force`; `--dry-run` writes stubs for plumbing tests.
 
 ### TUI
 
-`pip install 'orchestral[tui]'`, then `orchestral tui`. The TUI is a thin
+`pip install -e '.[tui]'` from a clone, then `orchestral tui`. The TUI is a thin
 observatory over the harness, it tails the same `events.jsonl` and
 `runs/index.db` the CLI writes; it never re-runs benchmark logic.
 

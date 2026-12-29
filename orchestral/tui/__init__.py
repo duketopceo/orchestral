@@ -1,6 +1,6 @@
 """Interactive TUI for orchestral runs (textual).
 
-Optional extra: `pip install 'orchestral[tui]'` — the base stack stays
+Optional extra: `pip install -e '.[tui]'` — the base stack stays
 pyyaml/httpx/rich. `run_tui` keeps the old signature and adds
 tasks_dir/models_dir so the launch modal can enumerate them.
 """
@@ -8,6 +8,8 @@ tasks_dir/models_dir so the launch modal can enumerate them.
 from __future__ import annotations
 
 from pathlib import Path
+
+from orchestral.extras import install_hint
 
 
 def run_tui(
@@ -22,7 +24,7 @@ def run_tui(
         from orchestral.tui.app import OrchestralApp
     except ImportError:
         raise SystemExit(
-            "The TUI needs textual. Install with: pip install 'orchestral[tui]'"
+            f"The TUI needs textual. Install with: {install_hint('tui')}"
         ) from None
     app = OrchestralApp(
         runs_dir=Path(runs_dir),

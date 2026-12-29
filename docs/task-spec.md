@@ -113,15 +113,15 @@ new hash.
   runtime. Execution is fail-closed by default — with no isolated runtime
   configured the suite never runs and the report records
   `runtime: "disabled"`. `ORCHESTRAL_CODE_RUNTIME=isolated` dispatches to the
-  E2B-compatible adapter (`orchestral/cubeexec.py`, `pip install
-  "orchestral[e2b]"`, or `"orchestral[cube]"` for self-hosted CubeSandbox —
+  E2B-compatible adapter (`orchestral/cubeexec.py`, the `e2b`
+  extra, or `cube` for self-hosted CubeSandbox —
   see the README's self-hosted section): the fileset plus `task_tests.py`
   are written into a disposable microVM and a verifier-authored runner
   executes the suite there, deriving the verdict from the unittest result
   object via a nonce-named payload file rather than forgeable stdout.
   Sandboxes run with an env allowlist; egress denial is guaranteed by hosted
   E2B but must be configured deployment-side on CubeSandbox (the adapter's
-  `allow_internet_access=False` request is ignored there). `metadata.module` names
+  `allow_internet_access=False` request is ignored by some installs). `metadata.module` names
   the required file (default `solution.py`; also the `expected_paths`
   default). `metadata.timeout_seconds` caps execution (default 30). `passes`
   requires every expected file present *and* the suite green; `score` is the
@@ -155,7 +155,7 @@ adapter's hard resource ceilings. The adapter owns materialization,
 execution, and output truncation; it must not accept a host command,
 environment passthrough, or fallback from a failed isolation check. On
 self-hosted CubeSandbox, egress denial is a deployment-side responsibility —
-the adapter's `allow_internet_access=False` request is ignored there. The
+the adapter's `allow_internet_access=False` request is ignored by some installs. The
 harness enforces it: with `ORCHESTRAL_CODE_RUNTIME=isolated`, tasks that carry
 hidden tests (`metadata.tests` or `metadata.test_files`) refuse to start unless
 the last `harness.py doctor` run recorded guest egress as closed for the

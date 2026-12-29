@@ -349,7 +349,7 @@ except ImportError:
     HAS_PLAYWRIGHT = False
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestThemeBrowser(_Served):
     @staticmethod
     def _page(pw, **ctx):
@@ -420,7 +420,7 @@ class TestThemeBrowser(_Served):
             browser.close()
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestTypefaceBrowser(_Served):
     def test_faces_apply_and_no_foreign_requests(self):
         origin = f"http://127.0.0.1:{self.port}"

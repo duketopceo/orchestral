@@ -23,7 +23,7 @@ PAGE = 200
 TABLE_NODE_BUDGET = 1500
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class _Base(unittest.TestCase):
     shape = "full"
 

@@ -55,7 +55,7 @@ def card_hash(kind: str, target: str, extra: str = "") -> str:
     return f"#/card?kind={kind}&target={urllib.parse.quote(target, safe='')}{extra}"
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestPublishLocal(sb._Browser):
     @classmethod
     def setUpClass(cls):
@@ -223,12 +223,12 @@ class TestPublishLocal(sb._Browser):
     def test_playwright_missing_shows_the_install_command_inline(self):
         pg = self._download_with(503, {
             "error": "playwright is not installed", "code": "playwright_missing",
-            "install": "pip install 'orchestral[shots]' && playwright install chromium"})
+            "install": "pip install -e '.[shots]' && playwright install chromium"})
         pg.locator("#download-png").click()
         pg.wait_for_function("document.getElementById('dl-status').textContent.includes('pip install')")
         text = pg.locator("#dl-status").inner_text()
         self.assertIn("Playwright is not installed", text)
-        self.assertIn("pip install 'orchestral[shots]' && playwright install chromium", text)
+        self.assertIn("pip install -e '.[shots]' && playwright install chromium", text)
 
     def test_chromium_missing_shows_the_browser_install_inline(self):
         pg = self._download_with(503, {
@@ -274,7 +274,7 @@ class TestPublishLocal(sb._Browser):
             self.assertEqual(cm.exception.code, 404, route)
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestPublishHosted(sb._Browser):
     @classmethod
     def setUpClass(cls):

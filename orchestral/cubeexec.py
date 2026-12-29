@@ -54,6 +54,7 @@ from orchestral.codeexec import (
     suite_result_report,
     suite_runner_source,
 )
+from orchestral.extras import install_hint
 from orchestral.fileset import FilesetError, sanitize_path, sanitize_path_exec
 
 E2B_TEMPLATE_ENV = "ORCHESTRAL_CUBE_TEMPLATE"
@@ -295,9 +296,9 @@ def run_unittest_suite(
         return report
     if sdk is None:
         report["error"] = (
-            "e2b SDK not installed — `pip install orchestral[cube]` for "
-            "CubeSandbox or `orchestral[e2b]` for hosted E2B "
-            "or unset ORCHESTRAL_CODE_RUNTIME"
+            f"e2b SDK not installed. For CubeSandbox: {install_hint('cube')}. "
+            "For hosted E2B use the e2b extra instead. "
+            "Or unset ORCHESTRAL_CODE_RUNTIME"
         )
         return report
     if isinstance(sdk, str):
@@ -521,9 +522,9 @@ def run_repo_suite(
         return report
     if sdk is None:
         report["error"] = (
-            "e2b SDK not installed — `pip install orchestral[cube]` for "
-            "CubeSandbox or `orchestral[e2b]` for hosted E2B "
-            "or unset ORCHESTRAL_CODE_RUNTIME"
+            f"e2b SDK not installed. For CubeSandbox: {install_hint('cube')}. "
+            "For hosted E2B use the e2b extra instead. "
+            "Or unset ORCHESTRAL_CODE_RUNTIME"
         )
         return report
     if isinstance(sdk, str):

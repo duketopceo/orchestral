@@ -101,7 +101,7 @@ except ImportError:
     HAS_PLAYWRIGHT = False
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestRenderScript(unittest.TestCase):
     """The committed images can be regenerated, within the same budgets, with no key."""
 

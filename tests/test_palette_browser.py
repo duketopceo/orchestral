@@ -19,7 +19,7 @@ except ImportError:
 OPT = "#palette-list [role=option]"
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class _Base(unittest.TestCase):
     base = ""
 

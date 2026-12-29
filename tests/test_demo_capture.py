@@ -165,7 +165,7 @@ class TestKeyRefusal(unittest.TestCase):
         self.assertFalse((ROOT / "demo-out").exists())
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestDryRun(unittest.TestCase):
     """Drives every captured beat against the fixture corpus, without video or waiting."""
 

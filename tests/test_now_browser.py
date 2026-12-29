@@ -99,7 +99,7 @@ class _Server:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class _Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

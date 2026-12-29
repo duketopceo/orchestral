@@ -84,7 +84,7 @@ JOB = {"run_id": "motion-fixture-run", "label": "corpus/orch-a to corpus/worker-
        "cancellable": False, "abandonable": False}
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestMotionBrowser(sb._Browser):
     @classmethod
     def setUpClass(cls):

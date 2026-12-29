@@ -9,7 +9,8 @@ from orchestral.cubeexec import run_unittest_suite
 from orchestral.extras import REPO_URL, git_install, install_hint
 
 ROOT = Path(__file__).resolve().parent.parent
-_BARE = re.compile(r"""pip install\s+["']?orchestral(\[[^\]]*\])?["'`]?(?!\S)(?!\s*@)""")
+_BARE = re.compile(
+    r"""(?:pip3?|pipx)\s+install\s+(?:-\S+\s+)*["'`]?orchestral(?![\w/-])(?!(?:\[[^\]]*\])?\s*@)""")
 
 
 class TestInstallHints(unittest.TestCase):
@@ -23,9 +24,13 @@ class TestInstallHints(unittest.TestCase):
         self.assertIn(git_install("cube"), report["error"])
 
     def test_no_bare_pypi_install_in_code_or_docs(self) -> None:
-        for bad in ("pip install orchestral[cube] ", "pip install 'orchestral[tui]'", 'pip install "orchestral[e2b]"'):
+        for bad in ("pip install orchestral[cube] ", "(pip install 'orchestral[tui]')", 'pip install "orchestral[e2b]"`,',
+                    "pip install -U orchestral", "pipx install orchestral"):
             self.assertRegex(bad, _BARE)
-        files = [*ROOT.glob("orchestral/**/*.py"), ROOT / "README.md", ROOT / "AGENTS.md",
+        for good in (git_install("cube"), "pip install -e '.[cube]'", "pip install orchestral-other"):
+            self.assertNotRegex(good, _BARE)
+        files = [*ROOT.glob("orchestral/**/*.py"), *ROOT.glob("ui/js/**/*.js"), *ROOT.glob("scripts/*.*"),
+                 ROOT / "harness.py", ROOT / "README.md", ROOT / "AGENTS.md",
                  *(ROOT / "docs").glob("*.md")]
         for path in files:
             with self.subTest(path=str(path.relative_to(ROOT))):

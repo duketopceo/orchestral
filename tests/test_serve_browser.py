@@ -49,7 +49,7 @@ def _model(slug: str, role: str) -> ModelConfig:
                        input_price_per_mtok=0.03, output_price_per_mtok=0.10)
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestBrowserSmoke(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -170,7 +170,7 @@ class _Browser(unittest.TestCase):
         return pg
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestSpaRuntimeLocal(_Browser):
     """U6 against the U23 corpus on the live server."""
 
@@ -387,7 +387,7 @@ class _WorkerSim(BaseHTTPRequestHandler):
         self._send(b'{"error": "hosted observatory is read-only"}', "application/json", 501)
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestSpaRuntimeHosted(_Browser):
     """The hosted path: snapshot.py output behind a Worker-like mapping."""
 

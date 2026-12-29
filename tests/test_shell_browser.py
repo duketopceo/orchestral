@@ -22,7 +22,7 @@ NAV = [("Now", "#/"), ("Runs", "#/runs"), ("Pairings", "#/leaderboard"),
        ("Models", "#/models"), ("Pricing", "#/pricing"), ("New run", "#/new"), ("Guide", "#/about")]
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class _Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -427,7 +427,7 @@ class TestCarryOvers(_Base):
         self.assertGreaterEqual(pg.locator("#band-groups td.t-num .nil").count(), 1)
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestCaptureMatrix(unittest.TestCase):
     def test_capture_script_writes_one_png_per_route_width_and_theme(self):
         import importlib.util

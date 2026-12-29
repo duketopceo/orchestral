@@ -412,7 +412,7 @@ except ImportError:
     HAS_PLAYWRIGHT = False
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install 'orchestral[shots]')")
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed (pip install -e '.[shots]')")
 class TestNewRunBrowser(_Server):
     def test_dry_run_default_and_cancelled_confirm_spends_nothing(self):
         before = len(self.obs.registry.jobs)

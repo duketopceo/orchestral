@@ -1857,9 +1857,8 @@ def check_fixture_contract(spec: TaskSpec, path: Path | None = None) -> list[Fin
     """Repo-fixture tasks (v3): the fixture must be registered + licensed, the
     verify path must exist, and no guest command may touch the network.
 
-    Egress from isolated sandboxes is open today but slated to close — a
-    fixture task that only works while `curl`/`pip install` can reach the
-    internet is broken under the intended end state, so the check fails now.
+    Graded runs need guest egress denied, so a fixture task that only works
+    while `curl`/`pip install` can reach the internet is broken.
     """
     fixture = (spec.metadata or {}).get("fixture")
     if fixture in (None, ""):
